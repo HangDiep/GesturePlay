@@ -114,8 +114,9 @@ void main() {
       tick(.5);
       m.movement = Offset.zero;
       next(PracticeLesson.shoot);
-      expect(m.enemies, hasLength(1));
-      m.shoot(m.enemies.single.position);
+      expect(m.enemies, isEmpty);
+      expect(m.practiceShootingTarget, true);
+      m.shoot(m.practiceTarget!);
       tick(.3);
       next(PracticeLesson.crouch);
       expect(m.setStance(PlayerStance.crouching), true);

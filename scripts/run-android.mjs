@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { root, appRoot, findFlutter, startFlutter, waitForExit, stopChild } from './flutter-tools.mjs';
+import { ensureAccountApi } from './account-api.mjs';
 
 const args = process.argv.slice(2);
 let requestedAvd;
@@ -17,9 +18,10 @@ for (let i = 0; i < args.length; i += 1) {
     process.exit(1);
   }
 }
-let child;
+let child, accounts;
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
   stopChild(child);
+  stopChild(accounts);
   // Keep the emulator open so the player can use it again.
   process.exit(0);
 });
@@ -136,12 +138,15 @@ try {
   }
   if (!device) throw new Error('Android chưa sẵn sàng. Đóng giả lập đang treo rồi chạy lại; xem .cache/android-launch-error.log. Không cần xóa dữ liệu giả lập.');
   console.log(`Đã kết nối ${device}. Đang chuẩn bị game…`);
+  accounts = await ensureAccountApi();
   child = startFlutter(flutter, ['pub', 'get']);
   if (await waitForExit(child) !== 0) throw new Error('Chưa tải được thư viện Flutter. Kiểm tra mạng rồi chạy lại.');
   child = startFlutter(flutter, ['run', '-d', device, '--no-pub']);
   process.exitCode = await waitForExit(child);
+  stopChild(accounts);
 } catch (error) {
   console.error(error.message);
   stopChild(child);
+  stopChild(accounts);
   process.exitCode = 1;
 }

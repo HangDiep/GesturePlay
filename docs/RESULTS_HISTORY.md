@@ -1,5 +1,7 @@
 # 3.11. Kết quả và lịch sử cá nhân
 
+> Bản 1.1.0 nối `ApiAccountGateway` với PostgreSQL thật, có hàng chờ và tự gửi lại. Đăng nhập để lưu lâu dài; trải nghiệm vẫn chỉ giữ trong phiên. Xem [ACCOUNT_API.md](ACCOUNT_API.md).
+
 Áp dụng cho bản DEAD SIGNAL một thị trấn. Game hiện không sử dụng điện năng của bản phòng trực cũ; tài nguyên cuối lượt là **máu, đạn trong súng, đạn dự trữ của khẩu đang dùng và túi máu**.
 
 ## Chức năng đã bổ sung
@@ -14,9 +16,9 @@
 
 ## Trạng thái trong bản hiện tại
 
-Theo yêu cầu làm giao diện trước, **chưa cấu hình đăng nhập/database online**. Vào bằng Trải nghiệm giao diện: kết quả, chi tiết và thống kê dùng dữ liệu từ lượt chơi thật trong phiên, không lưu lên tài khoản và không tồn tại sau khi thoát trải nghiệm/tải lại trang. Không có nút giả lập lưu thành công trong sản phẩm.
+Đăng nhập hoặc đăng ký bằng dịch vụ tài khoản thật để ghi kết quả vào PostgreSQL. Phiên được khôi phục khi mở lại; hàng chờ nằm riêng theo máy chủ và tài khoản. Tự gửi lại khoảng 20 giây khi đang mở, khi trở lại ứng dụng và khi đăng nhập lại.
 
-Các trạng thái lưu online, hàng chờ khôi phục khi mở lại và gửi lại khi mạng hoạt động đã được triển khai trong `ResultJournal`, kiểm tra bằng dịch vụ tài khoản giả lập trong bộ test. Chúng sẽ dùng dịch vụ thật khi triển khai `AccountGateway` sau khi có URL/key và cấu trúc database.
+Trải nghiệm giao diện vẫn chỉ giữ kết quả trong phiên, không lưu tài khoản và không tồn tại sau khi thoát/tải lại. Mất mạng khi đang dùng tài khoản thì giữ bản chờ và thông báo; chỉ khi API xác nhận commit mới hiện Đã lưu. `ResultJournal` đã được kiểm tra cùng `ApiAccountGateway` và PostgreSQL thật.
 
 ## Ràng buộc khi ghép database
 
@@ -32,6 +34,6 @@ Các trạng thái lưu online, hàng chờ khôi phục khi mở lại và gử
 
 Mã chính: `survival/round_result.dart`, `account/result_journal.dart`, `account/history_page.dart`, `account/result_widgets.dart`.
 
-Kết quả: `flutter analyze` không báo lỗi; toàn bộ **233 kiểm tra Flutter đạt**, trong đó có 17 kiểm tra mới dành cho kết quả/lịch sử. Các trường hợp lưu online dùng dịch vụ giả lập, chưa phải xác nhận kết nối database thật.
+Kết quả bản 1.1.0: toàn bộ **263 kiểm tra Flutter đạt** (bài tích hợp thật chạy riêng), **9 kiểm tra API/PostgreSQL đạt**, và **1 bài Flutter → API → PostgreSQL thật đạt**. Kiểm tra thật dùng database thử riêng và xác minh hồ sơ/lịch sử sau khi mở lại, chống trùng, thu hồi phiên, tách tài khoản, thiết lập và tiến độ thực hành.
 
 Ảnh: [Bảng kết quả từ lượt thử trong game](design_assets/portal/result-summary.png), [Thống kê và lịch sử](design_assets/portal/history-statistics.png), [Chi tiết trên điện thoại](design_assets/portal/result-detail-mobile.png). Hai ảnh sau dùng dữ liệu mẫu của bộ kiểm tra, không phải lịch sử tài khoản thật.

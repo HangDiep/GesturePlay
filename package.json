@@ -4,9 +4,21 @@
   "private": true,
   "description": "GesturePlay 2D game in Flutter with local Python hand recognition",
   "scripts": {
+    "web:prepare": "node scripts/prepare-web-vision.mjs",
+    "api": "node scripts/run-api.mjs",
+    "api:init": "node scripts/run-api.mjs init-db",
+    "api:check": "node scripts/run-api.mjs check",
     "android": "node scripts/run-android.mjs",
     "web": "node scripts/run-web.mjs",
     "windows": "node scripts/run-windows.mjs"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "0.10.32"
+  },
+  "devDependencies": {
+    "playwright": "1.56.1"
+  }
 }

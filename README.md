@@ -1,6 +1,17 @@
 # GesturePlay — DEAD SIGNAL Flutter 2D
 
-Ứng dụng chính dùng **Flutter/Dart**, tập trung vào **một map Thị trấn bị phong tỏa** theo `Thiet_ke_hoan_thien_GesturePlay123.docx` và yêu cầu thu gọn mới nhất. Nhân vật áo tối, khăn đỏ đi lại trên phố cổ có nhà, xe tải, đèn lồng, cây, mưa và sương. Hình nhân vật/quái là atlas PNG có hoạt ảnh. Python nhận diện bàn tay.
+Bản web hiện ưu tiên **nhận diện tay/cơ thể bằng GPU trong trình duyệt**, có bảng
+FPS, độ trễ, độ phân giải, độ nhạy và độ rõ ảnh ước tính. Xem [hướng dẫn Web GPU](GesturePlay_MoRong/WEB_GPU.md).
+
+Bản **1.2 — Hành trình & Vận động**: xem [thư mục riêng GesturePlay_MoRong](GesturePlay_MoRong/README.md)
+để tìm APK, nhiệm vụ, huy hiệu, ngoại hình và cách chơi ngồi/đứng. Mã mới nằm trong
+`flutter_app/lib/expedition/`; vẫn dùng một map phố cổ.
+
+Bản **1.1.2**: chế độ một tay nắm giữ 3 giây rồi mở để Bắt đầu hoặc Tiếp tục, không cần chọn nút bằng con trỏ. Xem [hướng dẫn một tay](docs/ONE_HAND_CONTROLS.md).
+
+Ứng dụng chính dùng **Flutter/Dart**, tập trung vào **một map Thị trấn bị phong tỏa** theo `Thiet_ke_hoan_thien_GesturePlay123.docx` và yêu cầu thu gọn mới nhất. Nhân vật áo tối, khăn đỏ đi lại trên phố cổ có nhà, xe tải, đèn lồng, cây, mưa và sương. Hình nhân vật/quái là atlas PNG có hoạt ảnh. Android nhận diện hai tay ngay trên điện thoại bằng MediaPipe; bản web/Windows dùng Python.
+
+Bản **1.1.1**: trong Thực hành, giữ nắm tay 3 giây để chuyển sang Sinh tồn có quái, rồi mở tay để ván chạy. Màn chuẩn bị và thông báo đã thu gọn cho điện thoại. Xem [cách vào Sinh tồn](docs/SURVIVAL_ENTRY.md).
 
 Bộ cảnh mới dùng **góc nhìn chéo 2D**, ba mẫu nhà phố, quầy chợ, miếu và vườn cây; mặt đá nhỏ, vũng nước xanh và ánh đèn vàng. Mái/cây giảm đậm khi che người chơi. Chuột, cảm ứng và bàn tay đều đổi hướng theo camera mới. Xem [chi tiết đồ họa](docs/GRAPHICS_V2.md).
 
@@ -14,6 +25,8 @@ Mở http://127.0.0.1:8080. Dừng bản cũ bằng Ctrl+C trước khi chạy, 
 **Giao diện ứng dụng mới:** bắt đầu ở màn đăng nhập/đăng ký. Chọn **TRẢI NGHIỆM GIAO DIỆN** để vào game khi chưa có database. Trang chính có Hồ sơ, Lịch sử, Kết nối tay và Thực hành 11 bài; có độ khó Dễ/Thường. Xem [phạm vi và cách dùng](docs/APP_PORTAL_UI.md). Hồ sơ và kết quả thử chỉ giữ trong phiên; đăng nhập online sẽ được ghép sau khi có URL/key.
 
 **Kết quả & lịch sử cá nhân:** xem chi tiết từng lượt, tài nguyên cuối lượt và thống kê theo Dễ/Thường. Đã chuẩn bị trạng thái lưu, hàng chờ theo tài khoản và gửi lại bằng cùng mã lượt để tránh trùng; lưu online chờ cấu hình dịch vụ thật. Xem [chi tiết mục 3.11](docs/RESULTS_HISTORY.md).
+
+**Android chơi bằng camera điện thoại:** APK đóng gói CameraX, MediaPipe Hand Landmarker và mô hình hai tay; không cần laptop chạy Python để điều khiển tay. Chọn **Trải nghiệm giao diện → Hai tay / Camera**, cho phép camera, nắm tay phải khoảng nửa giây để bắt đầu rồi mở cả hai tay. Có chọn camera trước/sau, hiệu chỉnh, tạm dừng an toàn khi mất tay hoặc ra nền. Xem [hướng dẫn APK và camera Android](docs/ANDROID_HANDS.md).
 
 **Luật và điều khiển bản một map: [SINGLE_MAP.md](SINGLE_MAP.md).** Sống đủ 180 giây để thắng; ba lõi tín hiệu là mục tiêu phụ. Quái và người chơi đều có thể giết nhau. Chết có hoạt ảnh, nguyên nhân và nút chơi lại map, khôi phục tài nguyên đầu lượt.
 
@@ -38,7 +51,7 @@ cd D:\GesturePlay
 npm run android
 ```
 
-Lệnh tự tìm SDK/Flutter, mở Pixel_10_Pro_XL (hoặc giả lập duy nhất), chờ Android khởi động rồi chạy game bằng mã thiết bị thực tế. Giữ cửa sổ giả lập mở khi chơi. Nếu đã có giả lập đang online, lệnh dùng luôn thiết bị đó. Có thể chọn AVD bằng `npm run android -- --avd Ten_gia_lap`. Cần cài Android SDK, Emulator và tạo AVD trong Android Studio trước. Nhận diện tay vẫn cần Python trên laptop như [hướng dẫn Android](docs/DEAD_SIGNAL_CAMERA.md).
+Lệnh tự tìm SDK/Flutter, mở Pixel_10_Pro_XL (hoặc giả lập duy nhất), chờ Android khởi động rồi chạy game bằng mã thiết bị thực tế. Giữ cửa sổ giả lập mở khi chơi. Nếu đã có giả lập đang online, lệnh dùng luôn thiết bị đó. Có thể chọn AVD bằng `npm run android -- --avd Ten_gia_lap`. Cần cài Android SDK, Emulator và tạo AVD trong Android Studio trước. Android nhận diện tay ngay trong APK như [hướng dẫn bàn tay Android](docs/ANDROID_HANDS.md); Python nhận diện chỉ dành cho web/Windows. API tài khoản là dịch vụ riêng.
 
 Bộ khởi chạy bỏ qua snapshot cũ và không gửi báo lỗi của giả lập, tránh hộp thoại báo crash cũ chặn khởi động. Nếu gặp lỗi GPU, thử `npm run android -- --gpu swiftshader` để dùng đồ họa phần mềm và tắt Vulkan; có thể chậm hơn GPU phần cứng. Các tùy chọn chỉ áp dụng cho giả lập do lệnh mở, không thay thiết lập điện thoại thật. Nhật ký mở giả lập nằm trong `.cache/android-launch*.log`.
 
@@ -80,7 +93,7 @@ flutter build apk --debug
 
 Trên máy này, launcher chuẩn bị junction trong thư mục build để nạp plugin Windows mà không đổi cài đặt hệ điều hành. Bản Windows cần giữ DLL và thư mục data bên cạnh file chạy; nhận diện tay vẫn cần Python/model trong cây dự án.
 
-Giao diện tài khoản đã có; dịch vụ đăng nhập và database chưa kết nối theo yêu cầu làm giao diện trước. Lịch sử trải nghiệm chỉ giữ trong phiên hiện tại. Cài đặt âm thanh/webcam, độ nhạy và độ khó được lưu trên thiết bị.
+Đăng ký, đăng nhập, hồ sơ, lịch sử, thống kê, thiết lập và tiến độ thực hành đã nối với API Python/PostgreSQL. Xem [hướng dẫn tài khoản và APK](docs/ACCOUNT_API.md). Để dùng điện thoại cùng Wi-Fi, chạy `npm run api -- --lan`, rồi nhập IP laptop trong **Máy chủ tài khoản** ở màn hình đăng nhập. Chế độ trải nghiệm vẫn chỉ giữ kết quả trong phiên.
 
 ## Cấu trúc
 
@@ -93,3 +106,4 @@ Giao diện tài khoản đã có; dịch vụ đăng nhập và database chưa 
 - `flutter_app/lib/dead_signal/`, `flutter_app/lib/game/`: phần chơi trước đây, giữ để tham khảo và kiểm tra hồi quy.
 - `godot_game/`, `GAME_3D.md`: bản thử 3D cũ, không thuộc luồng chạy mặc định.
 - `docs/LEGACY_README.md`, `docs/DEAD_SIGNAL_CAMERA.md`, `docs/LEGACY_ARCHITECTURE.md`: tài liệu lịch sử, không dùng làm hướng dẫn mở bản chính.
+

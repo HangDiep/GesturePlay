@@ -1,0 +1,26 @@
+CẢI THIỆN TRẢI NGHIỆM GESTUREPLAY — 28/11/2026
+
+Hướng thiết kế
+Giữ một map phố cổ và cách chơi cơ thể + tay / hai tay. Mỗi chuyến đi có mục tiêu, lựa chọn tiếp tế và phần thưởng lâu dài. Không thêm nhiều cử chỉ phải nhớ.
+
+Đã triển khai
+- Camera mất dấu: dừng di chuyển/bắn ngay; mất dấu kéo dài 1,2 giây thì tạm dừng ván. Không tự chạy lại khi camera nhận diện được. Người chơi xác nhận tiếp tục.
+- Nút Nghỉ tay trong ván: tạm dừng cả thời gian và chiến đấu. Có thể nghỉ bất cứ lúc nào.
+- Khi tạm dừng ở chế độ cơ thể + tay: đặt lại tâm theo tư thế hiện tại, không phải đứng đúng vị trí cũ.
+- Cổ tay ngắm thả về gần vai: ngừng bắn hỗ trợ, tránh bắn tiếp theo hướng cũ khi đang nghỉ.
+- Mức nhạy chuyển động áp dụng cho điều khiển cơ thể; vùng chết vẫn giữ để tránh rung tại tâm.
+- Hòm vũ khí: cảnh báo tiếng động trước khi lấy. Lấy đồ thành công lần đầu phát tiếng động, quái trong vùng nghe được tới điều tra. Mở lại không phát tiếng động này. Tủ thuốc phòng trú giữ cơ chế cũ.
+- Kết quả và Bộ sưu tập: hiển thị còn bao nhiêu lần sơ tán / boss để mở ngoại hình kế tiếp. Tiến trình dùng mã lượt đã có để chống cộng trùng.
+- Hành trình có phần giới thiệu đường đi/tiếp tế và mục tiêu riêng khi bắt đầu.
+
+Cách thử
+Mở Hành trình / Bộ sưu tập, bật Hành trình cho lượt sau. Chọn cơ thể + một tay hoặc hai tay. Vào ván, thử Nghỉ tay, đặt lại tâm khi chơi cơ thể, rồi xác nhận tiếp tục. Thử rời khung camera hơn 1,2 giây. Tới kho vũ khí kiểm tra cảnh báo và tiếng động; kết thúc lượt kiểm tra mục tiêu phần thưởng kế tiếp.
+
+Giới hạn
+Đây là cải thiện trên cơ chế nhiệm vụ, map và ngoại hình có sẵn. Chưa tạo thêm map, áo/súng vẽ mới hay nhịp sinh quái mới. Phòng trú không bất tử: muốn nghỉ an toàn hãy dùng Nghỉ tay. Chưa đóng gói APK. Cần thử camera thật để chỉnh độ thoải mái theo người chơi.
+
+Kết quả kiểm tra
+- flutter analyze: không phát hiện vấn đề.
+- Nhóm test expedition + town_features: 47 ca qua, gồm nghỉ khi mất nhận diện, xác nhận tiếp tục, dừng bắn lúc thả cổ tay, tiến trình mở khóa và tiếng động hòm tiếp tế.
+- Lần chạy mở rộng town_widget + survival_entry: 61 ca qua, 10 ca chưa qua. Có các ca vẫn kỳ vọng điều khiển một tay cũ, tạm dừng tức thì và thao tác menu. Chưa coi đây là bộ kiểm tra toàn ứng dụng đã đạt.
+- Chưa thử webcam thật hoặc đo mức mỏi của người chơi.

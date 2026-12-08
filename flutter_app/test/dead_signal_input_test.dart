@@ -66,7 +66,11 @@ void main() {
     expect(up.first.position.dx, closeTo(anchor.dx + .25, .003));
   });
   test('closing a fist cancels a pinch before the stable lock gesture', () {
-    final hand = HandBridge(autoLaunch: false, clock: () => 0);
+    final hand = HandBridge(
+      usePhoneCamera: false,
+      autoLaunch: false,
+      clock: () => 0,
+    );
     final c = SignalController(hand, SignalSettings())..prepare();
     for (var i = 0; i < 35; i++) {
       c.tick(.1);
@@ -174,7 +178,7 @@ void main() {
     ]);
   });
   test('focus loss pauses countdown and explicit resume is required', () {
-    final hand = HandBridge(autoLaunch: false);
+    final hand = HandBridge(usePhoneCamera: false, autoLaunch: false);
     final c = SignalController(hand, SignalSettings());
     c.prepare();
     c.tick(.1);
@@ -192,7 +196,7 @@ void main() {
     hand.dispose();
   });
   test('loss of hand pauses round and switching to mouse can resume it', () {
-    final hand = HandBridge(autoLaunch: false);
+    final hand = HandBridge(usePhoneCamera: false, autoLaunch: false);
     final c = SignalController(hand, SignalSettings());
     c.prepare();
     for (var i = 0; i < 35; i++) {

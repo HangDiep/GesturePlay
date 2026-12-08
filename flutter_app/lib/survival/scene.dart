@@ -36,11 +36,44 @@ class TownPainter extends CustomPainter {
     c.translate(-view.origin.dx, -view.origin.dy);
     _ground(c, view);
     _roomFloors(c, view);
-    if (model.practiceTarget case final target?) {
-      _groundRing(c, target, 32, cyan.withValues(alpha: .9), 2);
+    final mission = model.expedition;
+    if (mission != null) {
+      for (var i = 0; i < mission.targets.length; i++) {
+        if (!mission.found.contains(i)) {
+          _groundRing(c, mission.targets[i], 35, amber, 2);
+          _label(
+            c,
+            '${mission.itemName.toUpperCase()} ${i + 1}',
+            _floor(mission.targets[i]) - const Offset(0, 46),
+            amber,
+            10,
+          );
+        }
+      }
+      _groundRing(
+        c,
+        mission.exit,
+        55,
+        mission.complete ? cyan : const Color(0xff60747a),
+        3,
+      );
       _label(
         c,
-        'MỤC TIÊU THỰC HÀNH',
+        mission.complete ? 'ĐIỂM THOÁT' : 'THU HỒI ĐỦ VẬT PHẨM ĐỂ THOÁT',
+        _floor(mission.exit) - const Offset(0, 50),
+        cyan,
+        10,
+      );
+    }
+    if (model.practiceTarget case final target?) {
+      _groundRing(c, target, 32, cyan.withValues(alpha: .9), 2);
+      if (model.practiceShootingTarget) {
+        _groundRing(c, target, 19, cyan, 2);
+        _groundRing(c, target, 7, cyan, 3);
+      }
+      _label(
+        c,
+        model.practiceShootingTarget ? 'BIA TẬP BẮN' : 'MỤC TIÊU THỰC HÀNH',
         _floor(target) + const Offset(0, 42),
         cyan,
         10,
@@ -171,7 +204,7 @@ class TownPainter extends CustomPainter {
         _floor(b.position - b.direction * 25) - Offset(0, _shotHeight),
         p,
         Paint()
-          ..color = const Color(0xffffdfab)
+          ..color = model.weaponTint ?? const Color(0xffffdfab)
           ..strokeWidth = 1.9
           ..strokeCap = StrokeCap.round,
       );
@@ -410,14 +443,21 @@ class TownPainter extends CustomPainter {
       width *= p.sprite == 2 ? 1.12 : 1;
       height = width * src.height / src.width;
     }
-    final foot = _floor(p.rect.center + Offset(0, p.rect.height * .25));
+    final foot = _floor(
+      p.sprite == 0
+          ? Offset(p.rect.center.dx, p.rect.bottom - 27.5)
+          : (p.rect.center + Offset(0, p.rect.height * .25)),
+    );
     final dest = Rect.fromLTWH(
       foot.dx - width / 2,
       foot.dy - height + 8,
       width,
       height,
     );
+    final isBuilding =
+        p.sprite == 0 || p.sprite == 5 || p.sprite == 3 || p.sprite == 10;
     final obscures =
+        !isBuilding &&
         dest.inflate(12).contains(_floor(model.player) - const Offset(0, 26)) &&
         _floor(p.rect.center).dy > _floor(model.player).dy + 4;
     c.drawImageRect(
@@ -850,6 +890,7 @@ class TownPainter extends CustomPainter {
     double side, {
     bool flip = false,
     double alpha = 1,
+    Color? tint,
   }) {
     c.save();
     c.translate(p.dx, p.dy + 9);
@@ -860,6 +901,9 @@ class TownPainter extends CustomPainter {
       Rect.fromLTWH(-side / 2, -side, side, side),
       Paint()
         ..filterQuality = FilterQuality.low
+        ..colorFilter = tint == null
+            ? null
+            : ColorFilter.mode(tint, BlendMode.modulate)
         ..color = Color.fromRGBO(255, 255, 255, alpha),
     );
     c.restore();
@@ -918,6 +962,9 @@ class TownPainter extends CustomPainter {
         dest,
         Paint()
           ..filterQuality = FilterQuality.low
+          ..colorFilter = m.outfitTint == null
+              ? null
+              : ColorFilter.mode(m.outfitTint!, BlendMode.modulate)
           ..color = Color.fromRGBO(255, 255, 255, m.hidden ? .3 : 1),
       );
       c.restore();
@@ -930,6 +977,19 @@ class TownPainter extends CustomPainter {
         87,
         flip: row == 0 && math.cos(angle) < 0,
         alpha: m.hidden ? .3 : 1,
+        tint: m.outfitTint,
+      );
+    }
+    if (!dead && m.weaponTint != null) {
+      final direction = Offset(math.cos(angle), math.sin(angle));
+      final grip = at - Offset(0, TownView.muzzleHeight(stance.index));
+      c.drawLine(
+        grip + direction * 7,
+        grip + direction * 24,
+        Paint()
+          ..color = m.weaponTint!
+          ..strokeWidth = 3
+          ..strokeCap = StrokeCap.round,
       );
     }
     if (!dead && m.reloadFor > 0) {

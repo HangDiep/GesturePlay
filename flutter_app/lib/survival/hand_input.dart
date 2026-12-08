@@ -8,6 +8,18 @@ import 'view.dart';
 class TownHandInput {
   bool twoHands = false, swapHands = false;
   double movementSensitivity = 1, pointerSensitivity = 1;
+
+  /// When true, losing hand tracking pauses the game.
+  /// When null, defaults to false in two-hands mode (character smoothly stops with
+  /// [Offset.zero] movement without pausing, allowing natural hand resting pauses),
+  /// and true in single-hand mode (maintaining one-hand resume behavior).
+  bool? pauseOnLostHand;
+  bool get _shouldPauseOnLost => pauseOnLostHand ?? true;
+
+  /// Resting neutral zone deadband radius: natural hand tremors or resting posture
+  /// on desk yield zero movement.
+  double restingDeadZone = .055;
+
   Offset? aimCenter, _aimDirection;
   double _leftFistFor = 0,
       _rightFistFor = 0,
@@ -17,11 +29,13 @@ class TownHandInput {
   String _dualEpoch = '';
   double _menuPinchFor = 0;
   static const startFistSeconds = .45;
+  static const practiceFistSeconds = 3.0;
   double _startFistFor = 0;
   bool _startFistLatched = false;
   bool _startFistBlocked = false;
   double get startFistProgress =>
       (_startFistFor / startFistSeconds).clamp(0, 1);
+  double fistProgress(double seconds) => (_startFistFor / seconds).clamp(0, 1);
   int? _uiAction;
   int? takeUiAction() {
     final action = _uiAction;
@@ -74,19 +88,23 @@ class TownHandInput {
     }
     _time += dt;
     if (!hand.valid || !hand.ready) {
-      model.pause();
+      if (_shouldPauseOnLost) model.pause();
       model.movement = Offset.zero;
       model.firing = false;
       heldFor = 0;
       wheelOpen = waitingRelease = false;
       _queued = null;
       _previousPalm = null;
+      center = null;
       return;
     }
     final packet = hand.latest!;
     final x = packet.number('palm_x'), y = packet.number('palm_y');
     if (x == null || y == null) {
-      model.pause();
+      if (_shouldPauseOnLost) model.pause();
+      model.movement = Offset.zero;
+      model.firing = false;
+      center = null;
       return;
     }
     final palm = Offset(x, y);
@@ -180,12 +198,15 @@ class TownHandInput {
       _sampleAt = _time;
       _sequence = packet.sequence;
     }
-    double dead(double v) => v.abs() <= .04 ? 0 : v.sign * (v.abs() - .04);
+    double dead(double v) =>
+        v.abs() <= restingDeadZone ? 0 : v.sign * (v.abs() - restingDeadZone);
     final direction = Offset(dead(delta.dx), dead(delta.dy));
     model.sprinting = false;
     model.movement = hand.pinched
         ? Offset.zero
-        : TownView.movement(direction * movementSensitivity / .16);
+        : TownView.movement(
+            direction * movementSensitivity / (.16 - restingDeadZone * .5),
+          );
     model.firing = hand.pinched;
     if (hand.pinched && direction.distance > .018) {
       model.aim =
@@ -199,17 +220,25 @@ class TownHandInput {
   HandPacket? moveHand(HandBridge hand) => swapHands ? hand.right : hand.left;
   HandPacket? aimHand(HandBridge hand) => swapHands ? hand.left : hand.right;
 
-  /// Start and pause-screen Continue use the physical right fist even when
-  /// roles are swapped. Gameplay waits for both open hands after confirmation.
-  bool startConfirm(HandBridge hand, double dt) {
-    if (!twoHands || !hand.handReady('right')) {
+  /// One-hand menus use the tracked hand; two-hand menus use the physical
+  /// right hand even when roles are swapped. The caller sets the hold duration.
+  bool startConfirm(
+    HandBridge hand,
+    double dt, {
+    double holdSeconds = startFistSeconds,
+  }) {
+    if (twoHands ? !hand.handReady('right') : !hand.valid || !hand.ready) {
       _startFistFor = 0;
       _startFistLatched = false;
       return false;
     }
-    final right = hand.right!;
+    final right = twoHands ? hand.right! : hand.latest!;
     if (_startFistBlocked) {
-      if (right.open) _startFistBlocked = false;
+      if (!right.flag('fist') &&
+          !right.flag('fist_pending') &&
+          !right.flag('pinched')) {
+        _startFistBlocked = false;
+      }
       return false;
     }
     if (!right.flag('fist')) {
@@ -219,7 +248,7 @@ class TownHandInput {
     }
     if (_startFistLatched) return false;
     _startFistFor += dt.clamp(0, .1);
-    if (_startFistFor < startFistSeconds) return false;
+    if (_startFistFor + 1e-9 < holdSeconds) return false;
     _startFistLatched = true;
     return true;
   }
@@ -228,9 +257,9 @@ class TownHandInput {
   void blockHeldFist(HandBridge hand) {
     _startFistFor = 0;
     _startFistLatched = false;
+    final active = twoHands ? hand.right : hand.latest;
     _startFistBlocked =
-        hand.right?.flag('fist') == true ||
-        hand.right?.flag('fist_pending') == true;
+        active?.flag('fist') == true || active?.flag('fist_pending') == true;
   }
 
   void clearMenuConfirm() {
@@ -287,17 +316,23 @@ class TownHandInput {
   void _applyTwoHands(ExplorationModel m, HandBridge hand, double dt) {
     _time += dt;
     if (!hand.twoHandsReady) {
-      m.pause();
+      if (_shouldPauseOnLost) m.pause();
       m.movement = Offset.zero;
       m.firing = m.sprinting = false;
-      reset();
+      _dualArmed = false;
+      center = null;
+      aimCenter = null;
+      _leftFistFor = _rightFistFor = _leftPinchFor = _bothFistFor = 0;
       return;
     }
     if (_dualEpoch.isNotEmpty && _dualEpoch != hand.latest!.epoch) {
-      m.pause();
+      if (_shouldPauseOnLost) m.pause();
       m.movement = Offset.zero;
       m.firing = false;
-      reset();
+      _dualArmed = false;
+      center = null;
+      aimCenter = null;
+      _dualEpoch = hand.latest!.epoch;
       return;
     }
     _dualEpoch = hand.latest!.epoch;
@@ -428,10 +463,13 @@ class TownHandInput {
         _previousPalm = lp;
       }
       _leftPinchFor = 0;
-      double dead(double v) => v.abs() <= .04 ? 0 : v.sign * (v.abs() - .04);
+      double dead(double v) =>
+          v.abs() <= restingDeadZone ? 0 : v.sign * (v.abs() - restingDeadZone);
       final delta = lp - center!;
       m.movement = TownView.movement(
-        Offset(dead(delta.dx), dead(delta.dy)) * movementSensitivity / .16,
+        Offset(dead(delta.dx), dead(delta.dy)) *
+            movementSensitivity /
+            (.16 - restingDeadZone * .5),
       );
       if (hand.latest!.sequence != _sequence) {
         final age = _time - _sampleAt;
@@ -462,7 +500,7 @@ class TownHandInput {
       if (_rightFistFor > 0) aimCenter = rp;
       _rightFistFor = 0;
       final delta = rp - aimCenter!;
-      if (delta.distance > .04) {
+      if (delta.distance > restingDeadZone) {
         _aimDirection = TownView.movement(delta / delta.distance);
       }
       m.aim =

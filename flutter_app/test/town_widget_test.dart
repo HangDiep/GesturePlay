@@ -35,7 +35,8 @@ ExplorationModel model(WidgetTester tester) => tester
     .model;
 
 class LocalHandBridge extends HandBridge {
-  LocalHandBridge() : super(autoLaunch: false, clock: () => 0);
+  LocalHandBridge()
+    : super(usePhoneCamera: false, autoLaunch: false, clock: () => 0);
   @override
   Future<void> start() async {}
   @override
@@ -311,7 +312,7 @@ void main() {
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final art = (await tester.runAsync(TownArt.load))!;
-      final hand = HandBridge(autoLaunch: false);
+      final hand = HandBridge(usePhoneCamera: false, autoLaunch: false);
       addTearDown(() {
         art.dispose();
         hand.dispose();
@@ -478,7 +479,7 @@ void main() {
         await tester.binding.setSurfaceSize(size);
         addTearDown(() => tester.binding.setSurfaceSize(null));
         final art = (await tester.runAsync(TownArt.load))!;
-        final hand = HandBridge(autoLaunch: false);
+        final hand = HandBridge(usePhoneCamera: false, autoLaunch: false);
         addTearDown(() {
           art.dispose();
           hand.dispose();
@@ -542,7 +543,7 @@ void main() {
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final art = (await tester.runAsync(TownArt.load))!;
-      final hand = HandBridge(autoLaunch: false);
+      final hand = HandBridge(usePhoneCamera: false, autoLaunch: false);
       addTearDown(() {
         art.dispose();
         hand.dispose();
@@ -556,7 +557,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('DEAD\nSIGNAL'), findsOneWidget);
+      expect(find.text('DEAD SIGNAL'), findsOneWidget);
       expect(find.text('BẮT ĐẦU SINH TỒN'), findsOneWidget);
       await capture(tester, 'menu-${size.width.toInt()}');
       await tester.ensureVisible(find.byKey(const ValueKey('town-start')));
@@ -688,7 +689,7 @@ void main() {
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final art = (await tester.runAsync(TownArt.load))!;
-      final hand = HandBridge(autoLaunch: false);
+      final hand = HandBridge(usePhoneCamera: false, autoLaunch: false);
       addTearDown(() {
         art.dispose();
         hand.dispose();

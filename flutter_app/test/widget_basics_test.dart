@@ -28,7 +28,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       GesturePlayApp(
-        bridge: HandBridge(autoLaunch: false),
+        bridge: HandBridge(usePhoneCamera: false, autoLaunch: false),
         scores: LocalScores(FileScoreStorage(File('${dir.path}/scores.json'))),
       ),
     );

@@ -71,7 +71,11 @@ void main() {
     final m = ExplorationModel(FieldMap.town, survival: true)
       ..start()
       ..wave = 5;
-    final bridge = HandBridge(autoLaunch: false, clock: () => 0);
+    final bridge = HandBridge(
+      usePhoneCamera: false,
+      autoLaunch: false,
+      clock: () => 0,
+    );
     addTearDown(bridge.dispose);
     final input = TownHandInput();
     var seq = 0;

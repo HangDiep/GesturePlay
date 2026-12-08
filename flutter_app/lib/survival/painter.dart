@@ -113,6 +113,41 @@ class TownRadar extends CustomPainter {
         tp.dispose();
       }
     }
+    final mission = model.expedition;
+    if (mission != null) {
+      for (var i = 0; i < mission.targets.length; i++) {
+        if (!mission.found.contains(i)) {
+          if (detailed) {
+            final label = TextPainter(
+              text: TextSpan(
+                text: '${i + 1}',
+                style: const TextStyle(
+                  color: TownPainter.amber,
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              textDirection: TextDirection.ltr,
+            )..layout();
+            label.paint(c, map(mission.targets[i]) + const Offset(7, -8));
+            label.dispose();
+          }
+          c.drawCircle(
+            map(mission.targets[i]),
+            detailed ? 5 : 3,
+            Paint()..color = TownPainter.amber,
+          );
+        }
+      }
+      c.drawCircle(
+        map(mission.exit),
+        detailed ? 7 : 4,
+        Paint()
+          ..color = mission.complete
+              ? TownPainter.cyan
+              : const Color(0xff72838a),
+      );
+    }
     c.drawCircle(
       map(model.player),
       detailed ? 6 : 3,

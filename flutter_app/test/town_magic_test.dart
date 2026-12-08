@@ -43,7 +43,12 @@ void main() {
   test(
     'the hand wheel selects a physical dodge, with no magic or accidental shot',
     () {
-      final m = town(), hand = HandBridge(autoLaunch: false, clock: () => 0);
+      final m = town(),
+          hand = HandBridge(
+            usePhoneCamera: false,
+            autoLaunch: false,
+            clock: () => 0,
+          );
       addTearDown(hand.dispose);
       final input = TownHandInput();
       var seq = 0;

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../survival/round_result.dart';
@@ -71,6 +72,21 @@ class ResultJournal extends ChangeNotifier {
       historyUnavailable = false,
       cacheUnreadable = false;
   bool get refreshing => _refresh != null;
+  Timer? _retryTimer;
+  void startAutoSync() {
+    if (!canSync || _disposed || _retryTimer != null) return;
+    _retryTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (pendingCount > 0) unawaited(retryPending());
+    });
+    unawaited(sync());
+  }
+
+  Future<void> sync() async {
+    if (_disposed || !canSync) return;
+    await refresh();
+    if (!_disposed) await retryPending();
+  }
+
   bool get canSync => !preview && gateway.configured;
   List<RoundResult> get records =>
       _entries.values.map((e) => e.result).toList()
@@ -90,10 +106,11 @@ class ResultJournal extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _retryTimer?.cancel();
     super.dispose();
   }
 
-  Future<void> load() async {
+  Future<void> load({bool refreshRemote = true}) async {
     if (!canSync) return;
     try {
       for (final row in await storage.read()) {
@@ -110,7 +127,7 @@ class ResultJournal extends ChangeNotifier {
     } catch (_) {
       cacheUnreadable = true;
     }
-    if (!_disposed) await refresh();
+    if (!_disposed && refreshRemote) await refresh();
   }
 
   Future<void> refresh() {

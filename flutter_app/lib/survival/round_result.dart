@@ -20,6 +20,7 @@ class RoundResult {
     this.ammo,
     this.reserve,
     this.medkits,
+    this.expedition,
   });
   final String id, difficulty, controls, reason, weapon;
   final DateTime playedAt;
@@ -28,6 +29,7 @@ class RoundResult {
   final double seconds, health;
   final int score, kills, cores, shots, hits;
   final int? ammo, reserve, medkits;
+  final Map<String, dynamic>? expedition;
   int get accuracy =>
       shots == 0 ? 0 : (hits / shots * 100).round().clamp(0, 100);
   String get difficultyKey =>
@@ -63,6 +65,7 @@ class RoundResult {
     'ammo': ammo,
     'reserve': reserve,
     'medkits': medkits,
+    if (expedition != null) 'expedition': expedition,
   };
 
   factory RoundResult.fromJson(Map<String, dynamic> json) {
@@ -119,6 +122,9 @@ class RoundResult {
       ammo: json['ammo'] == null ? null : integer('ammo'),
       reserve: json['reserve'] == null ? null : integer('reserve'),
       medkits: json['medkits'] == null ? null : integer('medkits'),
+      expedition: json['expedition'] is Map
+          ? Map<String, dynamic>.from(json['expedition'] as Map)
+          : null,
     );
   }
 }

@@ -405,7 +405,11 @@ void main() {
         m.pickupGun(GunKind.pistol);
         final d = m.world.doors.first;
         if (selection == 8) m.player = d.outside;
-        final bridge = HandBridge(autoLaunch: false, clock: () => 0);
+        final bridge = HandBridge(
+          usePhoneCamera: false,
+          autoLaunch: false,
+          clock: () => 0,
+        );
         addTearDown(bridge.dispose);
         final input = TownHandInput();
         var seq = 0;

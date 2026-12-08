@@ -53,7 +53,7 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
         DeadSignalApp(
-          bridge: HandBridge(autoLaunch: false),
+          bridge: HandBridge(usePhoneCamera: false, autoLaunch: false),
           settings: SignalSettings(),
           audioEnabled: false,
         ),
@@ -124,7 +124,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       DeadSignalApp(
-        bridge: HandBridge(autoLaunch: false),
+        bridge: HandBridge(usePhoneCamera: false, autoLaunch: false),
         settings: SignalSettings(),
         audioEnabled: false,
       ),
@@ -224,7 +224,8 @@ void main() {
 }
 
 class PracticeBridge extends HandBridge {
-  PracticeBridge() : super(autoLaunch: false, clock: () => 0);
+  PracticeBridge()
+    : super(usePhoneCamera: false, autoLaunch: false, clock: () => 0);
   @override
   Future<void> start() async {}
 }
@@ -238,7 +239,7 @@ void compactTests() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
         DeadSignalApp(
-          bridge: HandBridge(autoLaunch: false),
+          bridge: HandBridge(usePhoneCamera: false, autoLaunch: false),
           settings: SignalSettings(),
           audioEnabled: false,
         ),

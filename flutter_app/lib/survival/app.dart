@@ -13,6 +13,8 @@ import '../dead_signal/settings.dart';
 import '../exploration/model.dart';
 import '../exploration/world.dart';
 import '../services/hand_bridge.dart';
+import '../services/vision_performance_panel.dart';
+import '../services/vision_metrics.dart';
 import 'art.dart';
 import 'hand_input.dart';
 import 'hand_preview.dart';
@@ -20,6 +22,13 @@ import 'painter.dart';
 import 'rules.dart';
 import 'practice.dart';
 import 'round_result.dart';
+import '../expedition/mission.dart';
+import '../expedition/tracking_guard.dart';
+import '../expedition/progress.dart';
+import '../expedition/page.dart';
+import '../expedition/assist.dart';
+import '../expedition/motion.dart';
+import '../expedition/motion_setup.dart';
 
 const _ink = Color(0xff0b171d),
     _cream = Color(0xffeee7d6),
@@ -31,6 +40,7 @@ class SurvivalApp extends StatefulWidget {
   const SurvivalApp({
     super.key,
     this.bridge,
+    this.motionBridge,
     this.settings,
     this.art,
     this.audioEnabled = true,
@@ -41,13 +51,17 @@ class SurvivalApp extends StatefulWidget {
     this.onConnection,
     this.onPractice,
     this.onLogout,
+    this.onAdmin,
+    this.isAdmin = false,
     this.onResult,
+    this.onPracticeProgress,
     this.onResultDetails,
     this.results,
     this.practice = false,
     this.stopBridgeOnDispose = true,
   });
   final HandBridge? bridge;
+  final MotionBridge? motionBridge;
   final SignalSettings? settings;
   final TownArt? art;
   final bool audioEnabled;
@@ -57,8 +71,11 @@ class SurvivalApp extends StatefulWidget {
       onHistory,
       onConnection,
       onPractice,
-      onLogout;
+      onLogout,
+      onAdmin;
+  final bool isAdmin;
   final ValueChanged<RoundResult>? onResult;
+  final void Function(String lesson, bool completed)? onPracticeProgress;
   final Future<void> Function(RoundResult)? onResultDetails;
   final ResultJournal? results;
   @override
@@ -73,12 +90,32 @@ class _SurvivalAppState extends State<SurvivalApp>
   final _handInput = TownHandInput();
   late final HandBridge hand;
   late final SignalSettings settings;
+  late final ExpeditionProgress _expedition;
+  late final MotionBridge _motion;
+  final _motionControl = MotionControl();
+  final _trackingGuard = TrackingGuard();
+  bool _bodyEntry = false, _startingBody = false;
+  int _bodyStartGeneration = 0;
+  bool get _showBodyCamera => _bodyMode && !_bodyEntry;
+  bool _bodyMode = false, _preparingBody = false, _bodyAwaitingRelease = false;
+  List<String> _newBadges = [];
   late final SignalAudio audio;
   late final Ticker _ticker;
   late final ExplorationModel _preview;
   TownArt? _art;
   ExplorationModel? _model;
   PracticeCoach? _coach;
+  bool _survivalFromPractice = false;
+  bool get _practiceMode => widget.practice && !_survivalFromPractice;
+  double get _entryHoldSeconds => _practiceMode || !_twoHandMode
+      ? TownHandInput.practiceFistSeconds
+      : TownHandInput.startFistSeconds;
+  double get _resumeHoldSeconds => _twoHandMode
+      ? TownHandInput.startFistSeconds
+      : TownHandInput.practiceFistSeconds;
+  bool get _handsOpen => _twoHandMode
+      ? hand.twoHandsOpen
+      : hand.valid && hand.ready && hand.latest?.open == true;
   bool _reportedResult = false;
   String? _roundId;
   DateTime? _roundStarted;
@@ -109,17 +146,31 @@ class _SurvivalAppState extends State<SurvivalApp>
     super.initState();
     hand = widget.bridge ?? HandBridge();
     settings = widget.settings ?? SignalSettings();
+    _expedition = ExpeditionProgress('${settings.storageKey}.expedition.v1');
+    _motion =
+        widget.motionBridge ?? MotionBridge(android: hand.usesPhoneCamera);
+    unawaited(_loadExpedition());
     hand.cameraIndex = settings.cameraIndex;
     hand.backend = settings.backend;
+    hand.accelerator = settings.handAccelerator;
     audio = SignalAudio(settings, enabled: widget.audioEnabled);
     _reducedEffects = settings.reducedEffects;
     _handInput.swapHands = settings.swapHands;
+    _handInput.pauseOnLostHand = false;
     if (widget.settings != null && settings.controlMode != 'keyboard') {
       _handMode = true;
       _twoHandMode = settings.controlMode == 'twoHands';
       _handInput.twoHands = _twoHandMode;
-      unawaited(hand.start());
-      hand.setPreview(true);
+      if (!_twoHandMode) {
+        _bodyMode = true;
+        _bodyEntry = true;
+        unawaited(hand.start());
+        hand.setPreview(true);
+        _motionControl.pauseOnLost = false;
+      } else {
+        unawaited(hand.start());
+        hand.setPreview(true);
+      }
     }
     _preview = ExplorationModel(FieldMap.town, survival: true)
       ..player = const Offset(1100, 1260)
@@ -128,10 +179,13 @@ class _SurvivalAppState extends State<SurvivalApp>
     _preview.spawn(CreatureKind.runner, at: const Offset(1250, 1110));
     _preview.spawn(CreatureKind.jammer, at: const Offset(1090, 960));
     _preview.spawn(CreatureKind.boss, at: const Offset(1190, 820));
+    if (widget.practice) _preview.enemies.clear();
     _art = widget.art;
     if (_art == null) unawaited(_loadArt());
     if (widget.settings == null) unawaited(_loadSettings());
-    hand.addListener(_handChanged);
+    // The game ticker already reads the latest packet each display frame.
+    // Avoid an extra full UI rebuild for every Android recognition result.
+    if (!hand.usesLocalCamera) hand.addListener(_handChanged);
     HardwareKeyboard.instance.addHandler(_key);
     WidgetsBinding.instance.addObserver(this);
     _ticker = createTicker(_tick)..start();
@@ -164,8 +218,10 @@ class _SurvivalAppState extends State<SurvivalApp>
     if (!mounted) return;
     hand.cameraIndex = settings.cameraIndex;
     hand.backend = settings.backend;
+    hand.accelerator = settings.handAccelerator;
     _handInput.swapHands = settings.swapHands;
     _reducedEffects = settings.reducedEffects;
+    _syncHandPreview();
     setState(() {});
   }
 
@@ -174,6 +230,101 @@ class _SurvivalAppState extends State<SurvivalApp>
       await settings.save();
     } on Object {
       /* Keep settings for this session. */
+    }
+  }
+
+  Future<void> _loadExpedition() async {
+    await _expedition.load(widget.results?.records ?? []);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _openExpedition() async {
+    _expedition.merge(widget.results?.records ?? []);
+    await _navigator.currentState!.push<void>(
+      MaterialPageRoute(builder: (_) => ExpeditionPage(progress: _expedition)),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _showVisionPerformance() async {
+    final wasPlaying = _model?.active == true;
+    if (wasPlaying) _pause();
+    await showDialog<void>(
+      context: _navigator.currentContext!,
+      builder: (context) => AlertDialog(
+        title: const Text('Thông số nhận diện'),
+        content: SizedBox(
+          width: 480,
+          child: SingleChildScrollView(
+            child: AnimatedBuilder(
+              animation: _showBodyCamera ? _motion : hand,
+              builder: (_, _) => VisionPerformancePanel(
+                data: _showBodyCamera ? _motion.telemetry : hand.latest?.data,
+                pointerSensitivity: _showBodyCamera
+                    ? null
+                    : settings.sensitivity,
+                movementSensitivity: _showBodyCamera
+                    ? null
+                    : settings.movementSensitivity *
+                          (_expedition.enabled ? _expedition.comfort : 1),
+                fresh: _showBodyCamera
+                    ? _motion.hasFreshResult
+                    : hand.hasFreshResult,
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Đóng'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _awardExpedition(RoundResult result) async {
+    final badges = await _expedition.record(result);
+    if (mounted) setState(() => _newBadges = badges);
+  }
+
+  Future<void> _prepareMotion({required bool retry}) async {
+    if (_preparingBody) return;
+    _preparingBody = true;
+    _model?.pause();
+    try {
+      if (!await hand.releaseCamera()) {
+        if (mounted) {
+          setState(
+            () => _hint = 'Camera tay chưa dừng. Đợi vài giây rồi thử lại.',
+          );
+        }
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _handMode = false);
+      _motion.accelerator = settings.handAccelerator;
+      final accepted = await _navigator.currentState!.push<bool>(
+        MaterialPageRoute(
+          builder: (_) => MotionSetupPage(
+            source: _motion,
+            control: _motionControl,
+            cameraIndex: settings.cameraIndex,
+          ),
+        ),
+      );
+      if (!mounted) return;
+      if (accepted == true && _motion.fresh && _motionControl.calibrated) {
+        _bodyMode = true;
+        _motionControl.pauseOnLost = false;
+        unawaited(_motion.setPreview(false));
+        _start(retry: retry);
+      } else {
+        await _motion.stop();
+      }
+    } finally {
+      _preparingBody = false;
     }
   }
 
@@ -201,7 +352,7 @@ class _SurvivalAppState extends State<SurvivalApp>
       setState(() {});
     }
     _handInput.reset();
-    if (_twoHandMode) _handInput.blockHeldFist(hand);
+    if (_handMode) _handInput.blockHeldFist(hand);
   }
 
   Widget _portalButton(
@@ -211,6 +362,10 @@ class _SurvivalAppState extends State<SurvivalApp>
     String key,
   ) => OutlinedButton.icon(
     key: ValueKey(key),
+    style: OutlinedButton.styleFrom(
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+    ),
     onPressed: action == null ? null : () => _openPortal(action),
     icon: Icon(icon, size: 17),
     label: Text(label),
@@ -220,33 +375,98 @@ class _SurvivalAppState extends State<SurvivalApp>
     if (mounted && _handMode) setState(() {});
   }
 
+  void _syncHandPreview() {
+    if (_showBodyCamera) unawaited(_motion.setPreview(_model?.active != true));
+    final visible =
+        _handMode &&
+        (!hand.usesPhoneCamera ||
+            _model?.active != true ||
+            settings.inGameCamera);
+    if (hand.previewEnabled != visible) hand.setPreview(visible);
+  }
+
   void _tick(Duration time) {
+    // Leave CPU/GPU time for the recognizer on a phone. Simulation uses the
+    // accumulated elapsed time, so a 30 Hz draw budget does not slow the game.
+    if ((_handMode || _bodyMode) &&
+        hand.usesPhoneCamera &&
+        time > _last &&
+        (time - _last).inMicroseconds < 30000) {
+      return;
+    }
     _handInput.swapHands = settings.swapHands;
-    _handInput.movementSensitivity = settings.movementSensitivity;
+    _handInput.movementSensitivity =
+        settings.movementSensitivity *
+        (_expedition.enabled && _expedition.posture == 'seated'
+            ? _expedition.comfort
+            : 1);
     _handInput.pointerSensitivity = settings.sensitivity;
+    _motionControl.movementSensitivity =
+        settings.movementSensitivity *
+        (_expedition.posture == 'seated' ? _expedition.comfort : 1);
     final dt = ((time - _last).inMicroseconds / 1000000).clamp(0.0, .1);
     _last = time;
     _clock += dt;
     if (ModalRoute.of(context)?.isCurrent == false) return;
     var m = _model;
-    if (_awaitingTwoHands && hand.twoHandsOpen) {
+    if (_bodyMode &&
+        m?.phase == FieldPhase.paused &&
+        !_bodyEntry &&
+        !_startingBody &&
+        _navigator.currentState?.canPop() != true) {
+      _bodyEntry = true;
+      _handMode = true;
+      _bodyAwaitingRelease = false;
+      _handInput.reset();
+      unawaited(_openBodyEntry());
+    }
+    if (_bodyMode &&
+        _bodyAwaitingRelease &&
+        _motion.fresh &&
+        !_motion.frame!.joined) {
+      _bodyAwaitingRelease = false;
+      _model?.resume();
+      _hint = '';
+    }
+    if (_bodyMode &&
+        !_bodyEntry &&
+        !_startingBody &&
+        m?.phase == FieldPhase.paused &&
+        !_bodyAwaitingRelease &&
+        _navigator.currentState?.canPop() != true &&
+        _motionControl.confirm(_motion, dt)) {
+      if (_mapOpen) {
+        _closeMap();
+      } else if (_bagOpen) {
+        _closeBag();
+      } else {
+        _resume();
+      }
+    }
+    if (_awaitingTwoHands && _handsOpen) {
       _resume();
       m = _model;
     }
     final wheel = _handInput.wheelOpen || _handInput.waitingRelease;
-    if (_twoHandMode &&
-        _handMode &&
+    // A fist starts or resumes the selected mode. Practice only exits through
+    // an explicit survival button, never through a gesture while training.
+    if (_handMode &&
+        (!_bodyMode || _bodyEntry) &&
+        !_startingBody &&
         !_awaitingTwoHands &&
-        !wheel &&
-        (m == null || !m.active) &&
+        (!wheel && (m == null || !m.active)) &&
         _navigator.currentState?.canPop() != true) {
       final useRightFist =
           m == null || m.phase == FieldPhase.paused && !_bagOpen && !_mapOpen;
       if (useRightFist
-          ? _handInput.startConfirm(hand, dt)
-          : _handInput.menuConfirm(hand, dt)) {
+          ? _handInput.startConfirm(
+              hand,
+              dt,
+              holdSeconds: m == null ? _entryHoldSeconds : _resumeHoldSeconds,
+            )
+          : _twoHandMode && _handInput.menuConfirm(hand, dt)) {
         if (m == null || m.finished) {
-          _start(retry: m != null);
+          _start(retry: m != null, byGesture: true);
         } else if (_bagOpen) {
           _closeBag();
         } else if (_mapOpen) {
@@ -258,8 +478,22 @@ class _SurvivalAppState extends State<SurvivalApp>
       }
     }
     if (m != null) {
+      final tracked = _bodyMode
+          ? _motion.fresh
+          : (_twoHandMode ? hand.twoHandsReady : hand.ready);
+      if (_trackingGuard.update(
+        active: m.active && (_handMode || _bodyMode),
+        tracked: tracked,
+        dt: dt,
+      )) {
+        _pause();
+        _hint =
+            'Đã tạm nghỉ vì mất nhận diện. Hạ tay thư giãn; đưa lại vào camera rồi xác nhận để chơi tiếp.';
+      }
       final wasActive = m.active;
-      if (_handMode &&
+      if (_bodyMode && m.active) {
+        _motionControl.apply(m, _motion, dt);
+      } else if (_handMode &&
           (m.active || _handInput.wheelOpen || _handInput.waitingRelease)) {
         _handInput.apply(m, hand, dt);
         switch (_handInput.takeUiAction()) {
@@ -299,16 +533,50 @@ class _SurvivalAppState extends State<SurvivalApp>
         m.firing = _mouseFire || _touchFire || down(LogicalKeyboardKey.keyF);
         _updateMouseAim(m);
       }
+      if (!_bodyMode &&
+          m.expedition != null &&
+          m.active &&
+          (_bodyMode || _expedition.assist) &&
+          (_bodyMode &&
+                  _motion.fresh &&
+                  _motionControl.aiming &&
+                  !_motion.frame!.joined ||
+              _handMode &&
+                  !_handInput.wheelOpen &&
+                  !_handInput.waitingRelease &&
+                  hand.valid &&
+                  hand.ready &&
+                  !hand.latest!.flag('fist') &&
+                  !hand.latest!.flag('fist_pending'))) {
+        if (!_twoHandMode &&
+            !_bodyMode &&
+            _handInput.center != null &&
+            hand.latest?.palm != null) {
+          aimWithPalm(
+            m,
+            (hand.latest!.palm! - _handInput.center!) * _expedition.comfort,
+          );
+        }
+        applyExpeditionAssist(m, allowed: true);
+      }
+      if ((_handMode || _bodyMode) && !tracked) {
+        m.movement = Offset.zero;
+        m.firing = false;
+      }
       m.update(dt);
-      if (widget.practice && m.active && _coach != null) {
+      if (_practiceMode && m.active && _coach != null) {
         if (_coach!.update(m, dt)) {
           _clearInput();
           _handInput.reset();
         }
-        m.message = _coach!.captionFor(singleHand: _handMode && !_twoHandMode);
+        m.message = _coach!.captionFor(
+          singleHand: _handMode && !_twoHandMode,
+          handMode: _handMode,
+          touch: hand.usesPhoneCamera,
+        );
         m.messageFor = 1;
       }
-      if (m.finished && !widget.practice && !_reportedResult) {
+      if (m.finished && !_practiceMode && !_reportedResult) {
         _reportedResult = true;
         _completedResult = RoundResult(
           id: _roundId!,
@@ -327,18 +595,26 @@ class _SurvivalAppState extends State<SurvivalApp>
           reserve: m.reserve,
           medkits: m.medkits,
           difficulty: m.difficulty.label,
-          controls: _twoHandMode
+          controls: _bodyMode
+              ? 'Cơ thể + 1 Tay'
+              : _twoHandMode
               ? 'Hai tay'
-              : _handMode
-              ? 'Một tay'
               : 'Bàn phím / cảm ứng',
           reason: m.deathReason,
+          expedition: m.expedition?.summary(_bodyMode ? 'active' : 'seated'),
         );
+        if (m.expedition != null) {
+          unawaited(_awardExpedition(_completedResult!));
+        }
         widget.onResult?.call(_completedResult!);
+        if (_bodyMode) {
+          _bodyEntry = true;
+          unawaited(_openBodyEntry());
+        }
       }
       if (wasActive && !m.active) {
         _clearInput();
-        if (_twoHandMode &&
+        if (_handMode &&
             m.phase == FieldPhase.paused &&
             !_awaitingTwoHands &&
             !_handInput.wheelOpen &&
@@ -369,6 +645,9 @@ class _SurvivalAppState extends State<SurvivalApp>
       unawaited(audio.sync(playing: playing));
     }
     unawaited(audio.tension(playing: playing, critical: m?.lowHealth == true));
+    // On a phone the live image is needed for setup/recovery, while the
+    // recognizer keeps running throughout gameplay without JPEG traffic.
+    _syncHandPreview();
     if (mounted) setState(() {});
   }
 
@@ -484,11 +763,15 @@ class _SurvivalAppState extends State<SurvivalApp>
   }
 
   void _setHand(bool value, {bool twoHands = false}) {
+    _bodyStartGeneration++;
+    _startingBody = false;
     _clearInput();
     _handInput.reset();
     setState(() {
       _handMode = value;
       _twoHandMode = value && twoHands;
+      _bodyMode = value && !twoHands;
+      _bodyEntry = _bodyMode && (_model == null || _model!.finished);
       _handInput.twoHands = _twoHandMode;
       _handInput.swapHands = settings.swapHands;
       settings.controlMode = !value
@@ -501,43 +784,177 @@ class _SurvivalAppState extends State<SurvivalApp>
     });
     unawaited(_saveSettings());
     if (value) {
-      unawaited(hand.start());
-      hand.setPreview(true);
+      if (!twoHands) {
+        // Chế độ Hybrid: Cơ thể + 1 Tay (sử dụng nhận diện tư thế Pose)
+        if (_bodyEntry) {
+          unawaited(_openBodyEntry());
+        } else {
+          unawaited(_openBodyRecognition());
+        }
+        _motionControl.pauseOnLost = false;
+      } else {
+        // Chế độ 2 tay (sử dụng nhận diện bàn tay Hands)
+        unawaited(_motion.stop());
+        unawaited(hand.start());
+        hand.setPreview(true);
+      }
     } else {
       hand.stop();
+      unawaited(_motion.stop());
     }
   }
 
-  void _start({bool retry = false}) {
+  Future<void> _openBodyEntry() async {
+    final generation = _bodyStartGeneration;
+    await _motion.stop();
+    if (!mounted || generation != _bodyStartGeneration || !_bodyEntry) return;
+    await hand.start();
+    if (mounted && generation == _bodyStartGeneration) hand.setPreview(true);
+  }
+
+  Future<bool> _openBodyRecognition() async {
+    final generation = _bodyStartGeneration;
+    if (!await hand.releaseCamera()) return false;
+    if (!mounted || generation != _bodyStartGeneration || !_bodyMode) {
+      return false;
+    }
+    _motion.accelerator = settings.handAccelerator;
+    _motionControl.pauseOnLost = false;
+    await _motion.start(cameraIndex: settings.cameraIndex);
+    if (!mounted || generation != _bodyStartGeneration || !_bodyMode) {
+      return false;
+    }
+    await _motion.setPreview(true);
+    return true;
+  }
+
+  Future<void> _startBodyFromEntry({
+    required bool retry,
+    required bool survival,
+    bool resume = false,
+  }) async {
+    if (_startingBody) return;
+    final generation = ++_bodyStartGeneration;
+    setState(() {
+      _startingBody = true;
+      _bodyEntry = false;
+      _hint =
+          'Đã nhận nắm tay. Đang chuyển camera; giữ thân người thoải mái, để rõ hai vai.';
+    });
+    var success = false;
+    try {
+      if (!await _openBodyRecognition()) return;
+      // Never start a combat timer until the new source has a valid body frame.
+      var stableFor = 0;
+      for (var i = 0; i < 200; i++) {
+        if (!mounted || generation != _bodyStartGeneration || !_bodyMode) {
+          return;
+        }
+        stableFor = _motion.fresh ? stableFor + 1 : 0;
+        if (stableFor >= 5) {
+          _motionControl.calibrate(_motion.frame!);
+          success = true;
+          _startingBody = false;
+          if (resume) {
+            _bodyAwaitingRelease = false;
+            _clearInput();
+            _handInput.reset();
+            _trackingGuard.reset();
+            _model?.resume();
+            setState(() => _hint = '');
+          } else {
+            _start(retry: retry, byGesture: true, survival: survival);
+          }
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    } finally {
+      if (mounted && generation == _bodyStartGeneration) {
+        setState(() {
+          _startingBody = false;
+          if (!success) {
+            _bodyEntry = true;
+            _hint =
+                'Chưa thấy rõ hai vai hoặc camera chưa sẵn sàng. Mở tay rồi nắm giữ 3 giây để thử lại.';
+          }
+        });
+        if (!success) unawaited(_openBodyEntry());
+      }
+    }
+  }
+
+  void _start({
+    bool retry = false,
+    bool byGesture = false,
+    bool survival = false,
+  }) {
+    if (_startingBody) return;
+    if (_bodyMode && _bodyEntry) {
+      unawaited(_startBodyFromEntry(retry: retry, survival: survival));
+      return;
+    }
+    if (!_practiceMode &&
+        _expedition.enabled &&
+        _expedition.posture == 'active' &&
+        !_bodyMode) {
+      unawaited(_prepareMotion(retry: retry));
+      return;
+    }
     if (_handMode &&
+        !_bodyMode &&
         (_twoHandMode
             ? !hand.handReady('right')
-            : !hand.ready || !hand.released)) {
+            : !hand.valid || !hand.ready || !byGesture && !_handsOpen)) {
       setState(
         () => _hint = _twoHandMode
-            ? 'Đưa tay phải rõ vào webcam, nắm khoảng nửa giây để bắt đầu.'
-            : 'Đưa bàn tay mở rõ vào webcam trước khi bắt đầu.',
+            ? 'Đưa tay phải rõ vào ${hand.cameraLabel}, nắm khoảng nửa giây để bắt đầu.'
+            : 'Đưa bàn tay mở rõ vào ${hand.cameraLabel} trước khi bắt đầu.',
       );
       return;
+    }
+    if (_bodyMode && !_motion.fresh) {
+      setState(
+        () => _hint =
+            'Đứng hoặc ngồi thẳng trước camera để nhận diện cơ thể rồi bắt đầu.',
+      );
+      return;
+    }
+    if (_bodyMode && !_motionControl.calibrated && _motion.frame != null) {
+      _motionControl.calibrate(_motion.frame!);
     }
     if (!retry) _seed = DateTime.now().millisecondsSinceEpoch;
     _clearInput();
     _handInput.reset();
     hand.discardJumps();
     setState(() {
+      if (survival) _survivalFromPractice = true;
       _model = ExplorationModel(
         FieldMap.town,
         seed: _seed,
         survival: true,
         difficulty: _difficulty,
-        practice: widget.practice,
+        practice: _practiceMode,
       )..start();
+      if (!_practiceMode && _expedition.enabled) {
+        _model!.expedition = ExpeditionMission.create(_model!, _seed);
+      }
+      _model!.outfitTint = _expedition.outfit == 'original'
+          ? null
+          : _expedition.outfitColor;
+      _model!.weaponTint = _expedition.weaponSkin == 'original'
+          ? null
+          : _expedition.weaponColor;
+      _trackingGuard.reset();
+      _newBadges = [];
       _reportedResult = false;
-      _roundId = widget.practice ? null : RoundResult.newId();
+      _roundId = _practiceMode ? null : RoundResult.newId();
       _roundStarted = DateTime.now();
       _completedResult = null;
-      _coach = widget.practice ? PracticeCoach(_model!) : null;
-      _awaitingTwoHands = _twoHandMode && !hand.twoHandsOpen;
+      _coach = _practiceMode
+          ? PracticeCoach(_model!, onProgress: widget.onPracticeProgress)
+          : null;
+      _awaitingTwoHands = _handMode && !_bodyMode && !_handsOpen;
       _awaitingResume = false;
       if (_awaitingTwoHands) _model!.pause();
       _soundSerial = 0;
@@ -550,20 +967,40 @@ class _SurvivalAppState extends State<SurvivalApp>
   }
 
   void _pause() {
+    _bodyAwaitingRelease = false;
+    if (_bodyMode) _motionControl.resetConfirm();
     _awaitingTwoHands = _awaitingResume = false;
     _model?.pause();
     _clearInput();
     _handInput.reset();
-    if (_twoHandMode) _handInput.blockHeldFist(hand);
+    if (_handMode) _handInput.blockHeldFist(hand);
     unawaited(audio.silenceTension());
     setState(() {});
   }
 
   void _resume() {
     if (_model?.phase != FieldPhase.paused) return;
-    if (_handMode &&
-        (_twoHandMode ? !hand.twoHandsOpen : !hand.ready || !hand.released)) {
-      if (_twoHandMode && hand.handReady('right')) {
+    if (_startingBody) return;
+    if (_bodyMode && _bodyEntry) {
+      unawaited(
+        _startBodyFromEntry(retry: false, survival: false, resume: true),
+      );
+      return;
+    }
+    if (_bodyMode && !_motion.fresh) {
+      setState(
+        () => _hint =
+            'Camera chưa thấy rõ cơ thể. Đưa cả người vào khung rồi thử lại.',
+      );
+      return;
+    }
+    if (_bodyMode && _motion.frame!.joined) {
+      _bodyAwaitingRelease = true;
+      setState(() => _hint = 'Đã nhận xác nhận. Mở hai tay để tiếp tục.');
+      return;
+    }
+    if (_handMode && !_bodyMode && !_handsOpen) {
+      if (_twoHandMode ? hand.handReady('right') : hand.valid && hand.ready) {
         _clearInput();
         _handInput.reset();
         setState(() {
@@ -574,8 +1011,8 @@ class _SurvivalAppState extends State<SurvivalApp>
       }
       setState(
         () => _hint = _twoHandMode
-            ? 'Đưa tay phải rõ vào webcam, nắm khoảng 0,5 giây để tiếp tục.'
-            : 'Mở tay rõ trong webcam rồi bấm Tiếp tục.',
+            ? 'Đưa tay phải rõ vào ${hand.cameraLabel}, nắm khoảng 0,5 giây để tiếp tục.'
+            : 'Đưa bàn tay mở rõ vào ${hand.cameraLabel}, sau đó nắm giữ 3 giây rồi mở tay để tiếp tục.',
       );
       return;
     }
@@ -622,6 +1059,11 @@ class _SurvivalAppState extends State<SurvivalApp>
   }
 
   Future<void> _home() async {
+    if (_bodyMode) {
+      _bodyMode = false;
+      await _motion.stop();
+    }
+    if (!mounted) return;
     if (widget.practice && Navigator.of(context).canPop()) {
       _model?.pause();
       Navigator.of(context).pop();
@@ -670,6 +1112,8 @@ class _SurvivalAppState extends State<SurvivalApp>
 
   @override
   void dispose() {
+    _bodyStartGeneration++;
+    if (widget.motionBridge == null) _motion.dispose();
     _ticker.dispose();
     WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(_key);
@@ -750,46 +1194,248 @@ class _SurvivalAppState extends State<SurvivalApp>
 
   Widget _menuContent() => LayoutBuilder(
     builder: (context, size) {
-      final wide = size.maxWidth >= 900;
-      return Stack(
-        key: const ValueKey('town-menu'),
+      final sideBySide = size.maxWidth >= 680;
+      final short = size.maxHeight < 500;
+      final preview = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Positioned.fill(
-            child: CustomPaint(
-              painter: TownPainter(
-                _preview,
-                _art!,
-                showcase: true,
-                clock: _clock,
-                reducedEffects: _reducedEffects,
-                reticle: false,
+          ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: SizedBox(
+              key: const ValueKey('town-preview-card'),
+              height: short ? 134 : 210,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  CustomPaint(
+                    painter: TownPainter(
+                      _preview,
+                      _art!,
+                      showcase: true,
+                      clock: _clock,
+                      reducedEffects: _reducedEffects,
+                      reticle: false,
+                    ),
+                  ),
+                  const Positioned(
+                    left: 12,
+                    bottom: 10,
+                    child: Text(
+                      'PHỐ CỔ · ĐÊM MƯA',
+                      style: TextStyle(
+                        color: _cream,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        shadows: [Shadow(color: Colors.black, blurRadius: 8)],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-          Positioned.fill(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    const Color(0xf5081319),
-                    const Color(0xc9081319),
-                    const Color(0x24081319),
-                  ],
-                  stops: const [0, .38, 1],
+          if (_handMode) ...[
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: short ? 190 : 250,
+                child: _handPreview(compact: true),
+              ),
+            ),
+          ],
+        ],
+      );
+      final information = _panel(
+        Padding(
+          padding: EdgeInsets.all(short ? 14 : 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _eyebrow(_practiceMode ? 'BÀI THỰC HÀNH' : 'SINH TỒN CÓ QUÁI'),
+              if (!_practiceMode && _expedition.enabled) ...[
+                Text(
+                  _expedition.nextGoal,
+                  style: const TextStyle(color: _teal, fontSize: 12),
+                ),
+                const Text(
+                  'Chọn đường vòng lấy thuốc hoặc vào kho súng gây tiếng động. Có thể nghỉ tay bất cứ lúc nào.',
+                  style: TextStyle(color: _muted, fontSize: 12),
+                ),
+              ],
+              if (!_practiceMode) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  key: const ValueKey('expedition-menu'),
+                  onPressed: _openExpedition,
+                  icon: const Icon(Icons.explore_outlined),
+                  label: const Text('Hành trình · Bộ sưu tập'),
+                ),
+                if (_expedition.enabled)
+                  Text(
+                    'HÀNH TRÌNH · ${_expedition.posture == 'active' ? 'ĐỨNG VẬN ĐỘNG' : 'NGỒI THOẢI MÁI'}\nThu hồi vật phẩm → tìm điểm thoát trong 3 phút',
+                    style: const TextStyle(color: _gold, fontSize: 12),
+                  ),
+              ],
+              const SizedBox(height: 8),
+              Text(
+                'DEAD SIGNAL',
+                style: TextStyle(
+                  color: _cream,
+                  fontSize: short ? 22 : 36,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 2,
                 ),
               ),
-            ),
-          ),
-          Positioned.fill(
-            child: SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(
-                wide ? 64 : 24,
-                26,
-                wide ? 56 : 24,
-                28,
+              const SizedBox(height: 8),
+              Text(
+                _practiceMode
+                    ? 'Thực hành an toàn, không có quái. Luyện bắn bằng bia tròn.'
+                    : _expedition.enabled
+                    ? 'Hành trình: thu hồi 3 vật phẩm rồi đến điểm sơ tán. Chọn đường vòng để tìm tiếp tế.'
+                    : 'Sống sót 3 phút giữa phố cổ. Quái bắt đầu xuất hiện sau 3 giây.',
+                style: const TextStyle(
+                  color: _muted,
+                  fontSize: 12,
+                  height: 1.5,
+                ),
               ),
+              if (!_practiceMode) ...[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final difficulty in TownDifficulty.values)
+                      ChoiceChip(
+                        key: ValueKey('difficulty-${difficulty.name}'),
+                        label: Text(difficulty.label),
+                        selected: _difficulty == difficulty,
+                        selectedColor: const Color(0xff35433c),
+                        checkmarkColor: _gold,
+                        labelStyle: const TextStyle(color: _cream),
+                        onSelected: (_) {
+                          setState(
+                            () => settings.townDifficulty = difficulty.name,
+                          );
+                          unawaited(_saveSettings());
+                        },
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  _controlChoice(false),
+                  _controlChoice(true),
+                  _controlChoice(true, twoHands: true),
+                ],
+              ),
+              if (_handMode) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _bodyMode
+                      ? (_bodyEntry
+                            ? 'Mở một tay cho camera thấy, rồi nắm giữ 3 giây để bắt đầu. Ngồi hoặc đứng đều được.'
+                            : 'Thân dịch chuyển để chạy · Tay phải ngắm; chụm cái–trỏ tay trái để bắn; giơ tay phải 0,8s rồi hạ để nạp đạn/tương tác, giữ 2s để đổi súng.')
+                      : (_practiceMode || !_twoHandMode
+                            ? 'Nắm ${_twoHandMode ? 'tay phải' : 'bàn tay'} giữ 3 giây để bắt đầu ${_practiceMode ? 'Thực hành' : 'Sinh tồn'}.'
+                            : 'Nắm tay phải khoảng 0,5 giây để bắt đầu.'),
+                  style: const TextStyle(
+                    color: _gold,
+                    fontSize: 12,
+                    height: 1.4,
+                  ),
+                ),
+                if (!_bodyMode || _bodyEntry) ...[
+                  const SizedBox(height: 7),
+                  LinearProgressIndicator(
+                    key: const ValueKey('start-fist-progress'),
+                    value: _handInput.fistProgress(_entryHoldSeconds),
+                    minHeight: 5,
+                    color: _gold,
+                    backgroundColor: const Color(0xff263b42),
+                  ),
+                ],
+              ],
+              if (_hint.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _hint,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: _gold, fontSize: 11),
+                ),
+              ],
+              const SizedBox(height: 12),
+              if (_practiceMode) ...[
+                FilledButton.icon(
+                  key: const ValueKey('practice-to-survival'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 44),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                  ),
+                  onPressed: () => _start(survival: true),
+                  icon: const Icon(Icons.shield_outlined, size: 18),
+                  label: const Text('SINH TỒN CÓ QUÁI'),
+                ),
+                const SizedBox(height: 8),
+              ],
+              _practiceMode
+                  ? OutlinedButton(
+                      key: const ValueKey('town-start'),
+                      onPressed: _start,
+                      child: const Text('BẮT ĐẦU THỰC HÀNH'),
+                    )
+                  : FilledButton(
+                      key: const ValueKey('town-start'),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                      ),
+                      onPressed: _start,
+                      child: const Text(
+                        'BẮT ĐẦU SINH TỒN',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: .6,
+                        ),
+                      ),
+                    ),
+              const SizedBox(height: 4),
+              TextButton.icon(
+                onPressed: _help,
+                icon: const Icon(Icons.help_outline, size: 16),
+                label: const Text('Xem cách điều khiển'),
+              ),
+            ],
+          ),
+        ),
+      );
+      return DecoratedBox(
+        key: const ValueKey('town-menu'),
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            colors: [Color(0xff0a171e), Color(0xff16282e)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+        ),
+        child: SingleChildScrollView(
+          padding: EdgeInsets.all(sideBySide ? 18 : 16),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1060),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Row(
                     children: [
@@ -799,17 +1445,18 @@ class _SurvivalAppState extends State<SurvivalApp>
                           onPressed: _home,
                           icon: const Icon(Icons.arrow_back, color: _gold),
                         ),
-                      const Icon(Icons.radar, color: _gold, size: 20),
-                      const SizedBox(width: 10),
-                      const Text(
-                        'GESTUREPLAY',
-                        style: TextStyle(
-                          color: _cream,
-                          letterSpacing: 3,
-                          fontSize: 12,
+                      const Icon(Icons.radar, color: _gold, size: 19),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'GESTUREPLAY',
+                          style: TextStyle(
+                            color: _cream,
+                            letterSpacing: 2,
+                            fontSize: 12,
+                          ),
                         ),
                       ),
-                      const Spacer(),
                       IconButton(
                         tooltip: 'Hướng dẫn',
                         onPressed: _help,
@@ -823,25 +1470,15 @@ class _SurvivalAppState extends State<SurvivalApp>
                     ],
                   ),
                   if (widget.playerName != null) ...[
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 4),
                     Text(
                       'Xin chào, ${widget.playerName}',
-                      style: const TextStyle(
-                        color: _cream,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: const TextStyle(color: _cream, fontSize: 13),
                     ),
                     const SizedBox(height: 8),
-                    if (widget.previewAccount)
-                      const Text(
-                        'PHIÊN TRẢI NGHIỆM · Chưa đăng nhập tài khoản',
-                        style: TextStyle(color: _gold, fontSize: 11),
-                      ),
-                    const SizedBox(height: 16),
                     Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
+                      spacing: 7,
+                      runSpacing: 6,
                       children: [
                         _portalButton(
                           'Hồ sơ',
@@ -867,6 +1504,13 @@ class _SurvivalAppState extends State<SurvivalApp>
                           widget.onPractice,
                           'menu-practice',
                         ),
+                        if (widget.onAdmin != null || widget.isAdmin)
+                          _portalButton(
+                            'Quản trị',
+                            Icons.admin_panel_settings_outlined,
+                            widget.onAdmin,
+                            'menu-admin',
+                          ),
                         _portalButton(
                           widget.previewAccount
                               ? 'Thoát trải nghiệm'
@@ -878,176 +1522,26 @@ class _SurvivalAppState extends State<SurvivalApp>
                       ],
                     ),
                   ],
-                  SizedBox(
-                    height: widget.playerName != null
-                        ? 28
-                        : wide
-                        ? math.max(40, size.maxHeight * .13)
-                        : 36,
-                  ),
-                  _eyebrow('TÍN HIỆU CUỐI CÙNG'),
-                  const SizedBox(height: 14),
-                  Text(
-                    widget.practice ? 'LUYỆN\nCỬ CHỈ' : 'DEAD\nSIGNAL',
-                    style: TextStyle(
-                      color: _cream,
-                      height: .94,
-                      fontSize: wide
-                          ? (widget.playerName != null ? 72 : 88)
-                          : 60,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: wide ? 9 : 5,
-                      shadows: const [
-                        Shadow(color: Colors.black, blurRadius: 18),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  Text(
-                    widget.practice
-                        ? '11 bài tập trong khu an toàn.\nKhông tính điểm, không ghi lịch sử lượt chơi.'
-                        : 'Thị trấn đã im tiếng.\nĐừng để tín hiệu của bạn biến mất.',
-                    style: const TextStyle(
-                      color: _muted,
-                      fontSize: 16,
-                      height: 1.65,
-                    ),
-                  ),
-                  const SizedBox(height: 26),
-                  if (!widget.practice) ...[
-                    _eyebrow('ĐỘ KHÓ'),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
+                  const SizedBox(height: 12),
+                  if (sideBySide)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        for (final difficulty in TownDifficulty.values)
-                          ChoiceChip(
-                            selectedColor: const Color(0xff35433c),
-                            backgroundColor: const Color(0xb3101d23),
-                            labelStyle: const TextStyle(color: _cream),
-                            checkmarkColor: _gold,
-                            key: ValueKey('difficulty-${difficulty.name}'),
-                            label: Text(difficulty.label),
-                            selected: _difficulty == difficulty,
-                            onSelected: (_) {
-                              setState(
-                                () => settings.townDifficulty = difficulty.name,
-                              );
-                              unawaited(_saveSettings());
-                            },
-                          ),
+                        Expanded(child: preview),
+                        const SizedBox(width: 16),
+                        Expanded(child: information),
                       ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      _difficulty == TownDifficulty.easy
-                          ? 'Dễ: quái chậm hơn 22%, sát thương thấp hơn 30%.'
-                          : 'Thường: tốc độ và sát thương tiêu chuẩn.',
-                      style: const TextStyle(color: _muted, fontSize: 12),
-                    ),
-                    const SizedBox(height: 20),
+                    )
+                  else ...[
+                    preview,
+                    const SizedBox(height: 14),
+                    information,
                   ],
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 10,
-                    children: [
-                      _controlChoice(false),
-                      _controlChoice(true),
-                      _controlChoice(true, twoHands: true),
-                    ],
-                  ),
-                  if (_handMode)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 14),
-                      child: SizedBox(width: 360, child: _handPreview()),
-                    ),
-                  if (_hint.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: Text(_hint, style: const TextStyle(color: _gold)),
-                    ),
-                  const SizedBox(height: 20),
-                  FilledButton(
-                    key: const ValueKey('town-start'),
-                    onPressed: _start,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          widget.practice
-                              ? 'BẮT ĐẦU THỰC HÀNH'
-                              : 'BẮT ĐẦU SINH TỒN',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.3,
-                          ),
-                        ),
-                        const SizedBox(width: 24),
-                        const Icon(Icons.arrow_forward, size: 20),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  TextButton.icon(
-                    onPressed: _help,
-                    icon: const Icon(Icons.keyboard_alt_outlined, size: 17),
-                    label: const Text('Cách sống sót trong thị trấn'),
-                  ),
-                  const SizedBox(height: 42),
-                  Wrap(
-                    spacing: 26,
-                    runSpacing: 14,
-                    children: [
-                      _menuFact(
-                        widget.practice ? '11' : '01',
-                        widget.practice ? 'BÀI THỰC HÀNH' : 'BẢN ĐỒ',
-                      ),
-                      _menuFact(
-                        widget.practice ? '∞' : '03:00',
-                        widget.practice ? 'THỜI GIAN' : 'SINH TỒN',
-                      ),
-                      _menuFact(
-                        widget.practice ? '00' : '05',
-                        widget.practice ? 'ĐIỂM TÍNH' : 'ĐỢT TẤN CÔNG',
-                      ),
-                    ],
-                  ),
                 ],
               ),
             ),
           ),
-          if (wide)
-            Positioned(
-              right: 42,
-              bottom: 36,
-              child: _panel(
-                Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _eyebrow('KHU VỰC DUY NHẤT'),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'THỊ TRẤN BỊ PHONG TỎA',
-                        style: TextStyle(
-                          color: _cream,
-                          letterSpacing: 1.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 7),
-                      const Text(
-                        'Phố cổ  /  Đêm mưa  /  Mất liên lạc',
-                        style: TextStyle(color: _muted, fontSize: 11),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-        ],
+        ),
       );
     },
   );
@@ -1056,13 +1550,23 @@ class _SurvivalAppState extends State<SurvivalApp>
     labelStyle: const TextStyle(color: _cream),
     selected: _handMode == useHand && (!useHand || twoHands == _twoHandMode),
     avatar: Icon(
-      useHand ? Icons.back_hand_outlined : Icons.keyboard_alt_outlined,
+      !useHand
+          ? Icons.keyboard_alt_outlined
+          : twoHands
+          ? Icons.back_hand_outlined
+          : Icons.accessibility_new,
       size: 17,
       color: _gold,
     ),
     label: Text(
       useHand
-          ? (twoHands ? 'Hai tay / Webcam' : 'Bàn tay / Webcam')
+          ? (twoHands
+                ? (hand.usesPhoneCamera
+                      ? 'Hai tay / Camera'
+                      : 'Hai tay / Webcam')
+                : (hand.usesPhoneCamera
+                      ? 'Cơ thể + 1 Tay / Camera'
+                      : 'Cơ thể + 1 Tay / Webcam'))
           : 'Bàn phím / Cảm ứng',
     ),
     onSelected: (_) => _setHand(useHand, twoHands: twoHands),
@@ -1195,7 +1699,7 @@ class _SurvivalAppState extends State<SurvivalApp>
               child: Column(
                 children: [
                   _eyebrow(
-                    widget.practice
+                    _practiceMode
                         ? 'THỰC HÀNH'
                         : compact
                         ? 'SINH TỒN'
@@ -1203,7 +1707,7 @@ class _SurvivalAppState extends State<SurvivalApp>
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    widget.practice
+                    _practiceMode
                         ? '${(_coach?.index ?? 0) + 1}/11'
                         : _time(m.rescueIn.ceil()),
                     style: TextStyle(
@@ -1216,7 +1720,7 @@ class _SurvivalAppState extends State<SurvivalApp>
                   ),
                   const SizedBox(height: 4),
                   _bar(
-                    widget.practice
+                    _practiceMode
                         ? (_coach?.index ?? 0) / 11
                         : m.elapsed / TownRules.duration,
                     _gold,
@@ -1224,13 +1728,13 @@ class _SurvivalAppState extends State<SurvivalApp>
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    widget.practice
+                    _practiceMode
                         ? 'KHÔNG TÍNH ĐIỂM'
                         : '${m.difficulty.label.toUpperCase()} · ĐỢT ${m.wave}/5',
                     style: TextStyle(
                       color: _muted,
                       fontSize: 9,
-                      letterSpacing: widget.practice ? .5 : 2,
+                      letterSpacing: _practiceMode ? .5 : 2,
                     ),
                   ),
                 ],
@@ -1275,66 +1779,138 @@ class _SurvivalAppState extends State<SurvivalApp>
               ],
             ),
           ),
-          if (!compact)
+          Positioned(
+            right: compact ? 12 : 24,
+            top: compact ? 70 : 85,
+            child: _panel(
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Column(
+                  children: [
+                    SizedBox(
+                      key: const ValueKey('town-mini-map'),
+                      width: compact ? (tiny ? 82 : 108) : 142,
+                      height: compact ? (tiny ? 60 : 82) : 110,
+                      child: CustomPaint(painter: TownRadar(m)),
+                    ),
+                    const SizedBox(height: 7),
+                    Text(
+                      m.jammed
+                          ? 'BỊ NHIỄU'
+                          : compact
+                          ? 'PHỐ CỔ'
+                          : 'THỊ TRẤN / M XEM RỘNG',
+                      style: TextStyle(
+                        color: m.jammed ? _gold : _muted,
+                        fontSize: 9,
+                        letterSpacing: 1.1,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (m.expedition != null && !m.finished)
             Positioned(
-              right: 24,
-              top: 85,
-              child: _panel(
-                Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Column(
-                    children: [
-                      SizedBox(
-                        width: 142,
-                        height: 110,
-                        child: CustomPaint(painter: TownRadar(m)),
+              left: compact ? 14 : 26,
+              top: compact ? 100 : 146,
+              child: SizedBox(
+                width: compact ? math.min(210, size.maxWidth * .45) : 260,
+                child: _panel(
+                  Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Text(
+                      m.expedition!.objective,
+                      key: const ValueKey('expedition-objective'),
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _gold,
+                        fontSize: 10,
+                        height: 1.4,
                       ),
-                      const SizedBox(height: 7),
-                      Text(
-                        m.jammed
-                            ? 'CẢM BIẾN BỊ NHIỄU'
-                            : 'THỊ TRẤN / M XEM RỘNG',
-                        style: TextStyle(
-                          color: m.jammed ? _gold : _muted,
-                          fontSize: 9,
-                          letterSpacing: 1.1,
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
             ),
-          if (_handMode && !tiny)
+          if (_handMode &&
+              (!hand.usesPhoneCamera || !m.active || settings.inGameCamera) &&
+              (!tiny || settings.inGameCamera))
             Positioned(
               right: compact ? 12 : 24,
-              top: compact ? 110 : 236,
+              top: compact ? (tiny ? 152 : 178) : 236,
               child: SizedBox(
-                width: compact ? 132 : 160,
-                child: _handPreview(),
+                width: compact ? (tiny ? 104 : 124) : 160,
+                child: _handPreview(compact: compact, inGame: m.active),
               ),
             ),
-          if (m.active && m.messageFor > 0 && (!tiny || widget.practice))
+          if (m.active && m.messageFor > 0 ||
+              _practiceMode && _handMode && _handInput.fistProgress(3) > 0)
             Positioned(
-              top: compact ? 194 : 108,
-              left: compact ? 14 : size.maxWidth / 2 - 190,
-              right: compact ? (_handMode ? 154 : 14) : null,
+              top: compact
+                  ? (_handMode && settings.inGameCamera
+                        ? (tiny ? 12 : 18)
+                        : (tiny ? 160 : 174))
+                  : (_handMode && settings.inGameCamera ? 22 : 238),
+              right: compact
+                  ? (_handMode && settings.inGameCamera
+                        ? (tiny ? 98 : 126)
+                        : (tiny ? 12 : 24))
+                  : (_handMode && settings.inGameCamera ? 190 : 24),
               child: SizedBox(
-                width: compact ? null : 380,
+                key: const ValueKey('town-notification'),
+                width: compact ? (tiny ? 150 : 170) : 230,
                 child: _panel(
                   Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 9,
                     ),
-                    child: Text(
-                      m.message,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: _cream,
-                        fontSize: 11,
-                        height: 1.5,
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          m.message,
+                          maxLines: _practiceMode ? 4 : 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: _cream,
+                            fontSize: 10,
+                            height: 1.4,
+                          ),
+                        ),
+                        if (_practiceMode) ...[
+                          const SizedBox(height: 6),
+                          if (_handMode) ...[
+                            const Text(
+                              'Thực hành an toàn · không có quái',
+                              style: TextStyle(color: _gold, fontSize: 10),
+                            ),
+                            const SizedBox(height: 4),
+                            LinearProgressIndicator(
+                              key: const ValueKey('practice-fist-progress'),
+                              value: _handInput.fistProgress(3),
+                              minHeight: 3,
+                              color: _gold,
+                            ),
+                          ],
+                          TextButton(
+                            key: const ValueKey('practice-to-survival'),
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(0, 28),
+                              padding: const EdgeInsets.all(4),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () => _start(survival: true),
+                            child: const Text(
+                              'Vào Sinh tồn',
+                              style: TextStyle(fontSize: 10),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
                 ),
@@ -1342,69 +1918,9 @@ class _SurvivalAppState extends State<SurvivalApp>
             ),
           Positioned(
             left: compact ? 14 : 26,
-            bottom: compact ? 148 : 24,
-            child: _panel(
-              Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: compact ? 12 : 18,
-                  vertical: compact ? 8 : 12,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      m.gun.name,
-                      style: const TextStyle(
-                        color: _gold,
-                        fontSize: 9,
-                        letterSpacing: 1.2,
-                      ),
-                    ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        const Icon(Icons.gps_fixed, color: _gold, size: 20),
-                        const SizedBox(width: 12),
-                        Text(
-                          '${m.ammo}'.padLeft(2, '0'),
-                          style: TextStyle(
-                            color: _cream,
-                            fontSize: compact ? (tiny ? 20 : 25) : 34,
-                            fontWeight: FontWeight.w300,
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.only(left: 7, bottom: 5),
-                          child: Text(
-                            '/ ${m.reserve}',
-                            style: const TextStyle(color: _muted, fontSize: 13),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    if (!tiny)
-                      Text(
-                        'LÕI ${m.cores}/3  ·  HẠ ${m.kills}',
-                        style: const TextStyle(
-                          color: _muted,
-                          fontSize: 9,
-                          letterSpacing: 1.2,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            left: compact ? 14 : 26,
             top: compact ? 94 : 154,
             child: SizedBox(
-              width: compact
-                  ? (_handMode ? size.maxWidth - 170 : size.maxWidth - 28)
-                  : 226,
+              width: compact ? 144 : 226,
               child: _tensionStatus(m, tiny),
             ),
           ),
@@ -1434,7 +1950,7 @@ class _SurvivalAppState extends State<SurvivalApp>
             ),
           Positioned(
             right: compact ? 14 : 24,
-            bottom: compact ? 148 : 24,
+            bottom: compact ? (_handMode ? 14 : 148) : 24,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -1512,19 +2028,173 @@ class _SurvivalAppState extends State<SurvivalApp>
               ),
             ),
           Positioned(
-            left: compact ? (tiny ? 154 : 14) : 26,
-            bottom: compact ? (tiny ? 18 : 258) : 126,
+            left: compact ? 14 : 26,
+            bottom: compact ? (_handMode || _bodyMode ? 14 : 148) : 24,
             child: SizedBox(
-              width: compact && tiny ? 224 : 230,
-              child: _stanceButtons(m),
-            ),
-          ),
-          Positioned(
-            left: compact && tiny ? 154 : (compact ? 14 : 26),
-            bottom: compact ? (tiny ? 72 : 308) : 176,
-            child: SizedBox(
-              width: compact && tiny ? 224 : 230,
-              child: _gunSlots(m),
+              key: const ValueKey('left-controls-hud'),
+              width: math.min(280, (size.maxWidth - 40) / 2),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: math.max(
+                    80,
+                    size.maxHeight -
+                        (compact && !_handMode && !_bodyMode ? 314 : 180),
+                  ),
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (_bodyMode && m.active) ...[
+                        SizedBox(
+                          width: math.min(300, size.maxWidth - 28),
+                          child: _panel(
+                            Padding(
+                              padding: const EdgeInsets.all(10),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _motionControl.contextGestureActive
+                                        ? _motionControl.contextGestureHint
+                                        : _motionControl.rightHandStatus,
+                                    key: const ValueKey('body-context-hint'),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: _gold,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 7),
+                                  LinearProgressIndicator(
+                                    key: const ValueKey(
+                                      'body-context-progress',
+                                    ),
+                                    value:
+                                        _motionControl.contextGestureProgress,
+                                    color: _gold,
+                                    backgroundColor: const Color(0xff263b42),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      if ((_handMode || _bodyMode) && m.active) ...[
+                        _panel(
+                          Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    _bodyMode &&
+                                            _motionControl.weaponGestureActive
+                                        ? _motionControl.weaponGestureHint
+                                        : _trackingGuard.missingFor > 0
+                                        ? 'Mất dấu · đang dừng điều khiển'
+                                        : m.firing
+                                        ? 'Đang bắn'
+                                        : m.movement.distance > .1
+                                        ? 'Đang di chuyển'
+                                        : 'Đang ngắm · giữ tay thấp',
+                                    style: const TextStyle(
+                                      color: _cream,
+                                      fontSize: 11,
+                                    ),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                TextButton(
+                                  onPressed: _pause,
+                                  child: const Text('Nghỉ tay'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      _gunSlots(m),
+                      const SizedBox(height: 8),
+                      _stanceButtons(m),
+                      const SizedBox(height: 8),
+                      _panel(
+                        Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: compact ? 12 : 18,
+                            vertical: compact ? 8 : 12,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                m.gun.name,
+                                style: const TextStyle(
+                                  color: _gold,
+                                  fontSize: 9,
+                                  letterSpacing: 1.2,
+                                ),
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  const Icon(
+                                    Icons.gps_fixed,
+                                    color: _gold,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Text(
+                                    '${m.ammo}'.padLeft(2, '0'),
+                                    style: TextStyle(
+                                      color: _cream,
+                                      fontSize: compact ? (tiny ? 20 : 25) : 34,
+                                      fontWeight: FontWeight.w300,
+                                    ),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                      left: 7,
+                                      bottom: 5,
+                                    ),
+                                    child: Text(
+                                      '/ ${m.reserve}',
+                                      style: const TextStyle(
+                                        color: _muted,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 3),
+                              if (!tiny)
+                                Text(
+                                  'LÕI ${m.cores}/3  ·  HẠ ${m.kills}',
+                                  style: const TextStyle(
+                                    color: _muted,
+                                    fontSize: 9,
+                                    letterSpacing: 1.2,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ),
           if (m.active && m.interactionLabel != null)
@@ -1944,11 +2614,16 @@ class _SurvivalAppState extends State<SurvivalApp>
                         color: m.stance == stance ? _gold : _muted,
                       ),
                       const SizedBox(width: 4),
-                      Text(
-                        const ['Đứng', 'X Ngồi', 'Z Nằm'][stance.index],
-                        style: TextStyle(
-                          color: m.stance == stance ? _cream : _muted,
-                          fontSize: 10,
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            const ['Đứng', 'X Ngồi', 'Z Nằm'][stance.index],
+                            style: TextStyle(
+                              color: m.stance == stance ? _cream : _muted,
+                              fontSize: 10,
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -2140,6 +2815,12 @@ class _SurvivalAppState extends State<SurvivalApp>
                     ),
                   ),
                   const SizedBox(height: 10),
+                  if (m.expedition != null)
+                    Text(
+                      'NHIỆM VỤ: ${m.expedition!.objective}\nVàng có số: vật phẩm nhiệm vụ · Vòng lục: điểm thoát',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: _gold, fontSize: 11),
+                    ),
                   const Text(
                     '● Bạn · Lam: lõi · Lục: chỗ ẩn · Vàng: tiếp tế/súng/chìa · Đỏ: quái\nKhung phòng: phòng trú / kho · Cửa lam: mở · Cửa vàng: đóng',
                     textAlign: TextAlign.center,
@@ -2341,10 +3022,14 @@ class _SurvivalAppState extends State<SurvivalApp>
                       ),
                     ),
                     const SizedBox(height: 14),
-                    const Text(
-                      'Thả tay phải và mở rõ cả hai bàn tay trước webcam.\nVán sẽ chạy khi hai tay sẵn sàng.',
+                    Text(
+                      _twoHandMode
+                          ? 'Thả tay phải và mở rõ cả hai bàn tay trước ${hand.cameraLabel}.\nVán sẽ chạy khi hai tay sẵn sàng.'
+                          : _awaitingResume
+                          ? 'Mở bàn tay trước ${hand.cameraLabel} để tiếp tục ván hiện tại.'
+                          : 'Đã nhận nắm tay. Mở bàn tay trước ${hand.cameraLabel} để vào Sinh tồn có quái.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: _muted, height: 1.6),
+                      style: const TextStyle(color: _muted, height: 1.6),
                     ),
                     const SizedBox(height: 12),
                     const Text(
@@ -2399,7 +3084,7 @@ class _SurvivalAppState extends State<SurvivalApp>
                           : paused
                           ? 'TẠM DỪNG'
                           : won
-                          ? (widget.practice
+                          ? (_practiceMode
                                 ? 'HOÀN THÀNH THỰC HÀNH'
                                 : 'BẠN ĐÃ SỐNG SÓT')
                           : 'TÍN HIỆU ĐÃ MẤT',
@@ -2418,13 +3103,19 @@ class _SurvivalAppState extends State<SurvivalApp>
                                 ? 'Mở tay ổn định để trở lại ván chơi.'
                                 : 'Hàng trên: nạp đạn / ẩn / lướt né. Hạ tay để chọn đứng / ngồi / nằm. Chụm thả để chọn.')
                           : paused
-                          ? (_twoHandMode
+                          ? (_bodyMode
+                                ? (_startingBody
+                                      ? 'Đã nhận nắm tay. Đang chờ camera thấy rõ hai vai để tiếp tục.'
+                                      : 'Mở một bàn tay rõ vào camera, rồi nắm giữ 3 giây để tiếp tục ván hiện tại.')
+                                : _twoHandMode
                                 ? 'Nắm tay phải khoảng 0,5 giây để bấm Tiếp tục.\nSau đó thả và mở cả hai tay để chơi tiếp.'
-                                : _handMode && !hand.ready
-                                ? hand.statusMessage
+                                : _handMode
+                                ? (!hand.valid || !hand.ready
+                                      ? 'Đưa bàn tay mở rõ vào camera. Nắm bàn tay giữ 3 giây, rồi mở tay để tiếp tục.'
+                                      : 'Nắm bàn tay giữ 3 giây, rồi mở tay để tiếp tục ván hiện tại.')
                                 : 'Thị trấn đang chờ bạn trở lại.')
                           : won
-                          ? (widget.practice
+                          ? (_practiceMode
                                 ? 'Bạn đã hoàn thành 11 bài điều khiển. Sẵn sàng vào thị trấn!'
                                 : 'Bạn đã giữ được tín hiệu trong 180 giây.')
                           : m.deathReason,
@@ -2440,16 +3131,51 @@ class _SurvivalAppState extends State<SurvivalApp>
                           style: TextStyle(color: _teal, fontSize: 12),
                         ),
                       ),
-                    if (_twoHandMode && paused)
+                    if (_handMode && paused)
                       Padding(
                         padding: const EdgeInsets.only(top: 14),
-                        child: LinearProgressIndicator(
-                          key: const ValueKey('resume-fist-progress'),
-                          value: _handInput.startFistProgress,
-                          minHeight: 6,
-                          color: _gold,
-                          backgroundColor: const Color(0xff263b42),
-                          semanticsLabel: 'Nắm tay phải để tiếp tục',
+                        child: Column(
+                          children: [
+                            LinearProgressIndicator(
+                              key: const ValueKey('resume-fist-progress'),
+                              value: _bodyMode && !_bodyEntry
+                                  ? (_motionControl.confirmFor / .8).clamp(
+                                      0.0,
+                                      1.0,
+                                    )
+                                  : _handInput.fistProgress(_resumeHoldSeconds),
+                              minHeight: 6,
+                              color: _gold,
+                              backgroundColor: const Color(0xff263b42),
+                              semanticsLabel: _twoHandMode
+                                  ? 'Nắm tay phải để tiếp tục'
+                                  : 'Nắm một bàn tay 3 giây để tiếp tục',
+                            ),
+                            if (_bodyMode && !_bodyEntry && !_startingBody) ...[
+                              const SizedBox(height: 7),
+                              Text(
+                                _bodyAwaitingRelease
+                                    ? 'TÁCH HAI CỔ TAY ĐỂ TIẾP TỤC'
+                                    : 'CHẮP CỔ TAY ${_motionControl.confirmFor.toStringAsFixed(1)} / 0,8s',
+                                style: const TextStyle(
+                                  color: _gold,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ] else if (!_twoHandMode) ...[
+                              const SizedBox(height: 7),
+                              Text(
+                                'GIỮ NẮM ${(_handInput.fistProgress(_resumeHoldSeconds) * _resumeHoldSeconds).toStringAsFixed(1)} / 3s',
+                                key: const ValueKey(
+                                  'one-hand-resume-countdown',
+                                ),
+                                style: const TextStyle(
+                                  color: _gold,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                     if (wheel) ...[
@@ -2512,6 +3238,40 @@ class _SurvivalAppState extends State<SurvivalApp>
                       ),
                     ] else ...[
                       if (!paused) ...[
+                        if (m.expedition != null) ...[
+                          const SizedBox(height: 12),
+                          Text(
+                            '${m.expedition!.title} · ${m.expedition!.found.length}/3 vật phẩm',
+                            textAlign: TextAlign.center,
+                          ),
+                          Text(
+                            m.expedition!.extracted
+                                ? 'Đã sơ tán · tiến trình được giữ lại'
+                                : 'Chưa sơ tán · thành tích đã đạt vẫn được giữ',
+                            textAlign: TextAlign.center,
+                          ),
+                          for (final badge in _newBadges)
+                            Text(
+                              'HUY HIỆU MỚI: $badge',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(color: _gold),
+                            ),
+                          const SizedBox(height: 10),
+                          Text(
+                            _expedition.nextGoal,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: _teal),
+                          ),
+                          if (_expedition.saveFailed)
+                            const Text(
+                              'Chưa lưu được bộ sưu tập trên thiết bị.',
+                              style: TextStyle(color: Colors.orange),
+                            ),
+                          TextButton(
+                            onPressed: _openExpedition,
+                            child: const Text('Xem huy hiệu và ngoại hình'),
+                          ),
+                        ],
                         const SizedBox(height: 22),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -2526,7 +3286,7 @@ class _SurvivalAppState extends State<SurvivalApp>
                           'Lõi tín hiệu ${m.cores}/3  ·  Chính xác ${m.shots == 0 ? 0 : (m.hits / m.shots * 100).round()}%',
                           style: const TextStyle(color: _muted, fontSize: 12),
                         ),
-                        if (!widget.practice) ...[
+                        if (!_practiceMode) ...[
                           const SizedBox(height: 12),
                           Text(
                             'Độ khó: ${m.difficulty.label}',
@@ -2567,6 +3327,38 @@ class _SurvivalAppState extends State<SurvivalApp>
                         ],
                       ],
                       if (paused) ...[
+                        if (_bodyMode) ...[
+                          TextButton.icon(
+                            onPressed: _motion.fresh
+                                ? () {
+                                    _motionControl.calibrate(_motion.frame!);
+                                    setState(
+                                      () => _hint =
+                                          'Đã đặt lại tâm. Mở một tay rồi nắm giữ 3 giây để tiếp tục.',
+                                    );
+                                  }
+                                : null,
+                            icon: const Icon(Icons.center_focus_strong),
+                            label: const Text(
+                              'Đặt lại tâm theo tư thế hiện tại',
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          const Text(
+                            'CƠ THỂ + 1 TAY: Dịch người để chạy, tay phải ngắm, chụm cái–trỏ tay trái để bắn. Giơ tay phải 0,8s rồi hạ để nạp đạn/tương tác; giữ 2s rồi hạ để đổi súng. Ở màn tạm dừng: mở một tay rồi nắm giữ 3 giây để tiếp tục.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: _gold),
+                          ),
+                          Text(
+                            _bodyEntry
+                                ? (hand.ready
+                                      ? 'Đã thấy tay · nắm giữ 3 giây'
+                                      : 'Đưa một bàn tay rõ vào camera')
+                                : _motion.fresh
+                                ? 'Đã thấy nửa thân trên'
+                                : 'Chưa thấy rõ nửa thân trên · Ngồi/đứng thẳng trước camera',
+                          ),
+                        ],
                         const SizedBox(height: 14),
                         Wrap(
                           spacing: 8,
@@ -2597,7 +3389,7 @@ class _SurvivalAppState extends State<SurvivalApp>
                           child: Text(
                             paused
                                 ? 'TIẾP TỤC'
-                                : widget.practice
+                                : _practiceMode
                                 ? 'LUYỆN LẠI'
                                 : won
                                 ? 'CHƠI LƯỢT MỚI'
@@ -2610,11 +3402,16 @@ class _SurvivalAppState extends State<SurvivalApp>
                         ),
                       ),
                       const SizedBox(height: 10),
-                      if (paused)
+                      if (paused) ...[
                         TextButton(
                           onPressed: _help,
                           child: const Text('Xem cách điều khiển'),
                         ),
+                        TextButton(
+                          onPressed: _settings,
+                          child: const Text('Cài đặt'),
+                        ),
+                      ],
                       TextButton(
                         onPressed: _home,
                         child: const Text('Về trang chủ'),
@@ -2684,10 +3481,12 @@ class _SurvivalAppState extends State<SurvivalApp>
                   ),
                   const SizedBox(height: 20),
                 ],
-                _eyebrow('MỘT BÀN TAY'),
+                _eyebrow(_bodyMode ? 'CƠ THỂ + TAY' : 'MỘT BÀN TAY'),
                 const SizedBox(height: 8),
-                const Text(
-                  'Mở tay và dịch lòng bàn tay: di chuyển\nChụm ngón cái với ngón trỏ: ngắm và bắn ở mọi tư thế\nNâng nhanh bàn tay đang mở: lướt; về tâm để dùng lại\nNắm ngắn rồi mở: thay đạn\nNắm 0,8 giây: mở vòng thao tác\nHàng trên: trái nạp đạn, giữa ẩn, phải lướt né\nHàng giữa: trái đứng, giữa ngồi, phải nằm\nHàng dưới: trái băng bó, giữa đổi súng, phải tương tác\nChụm rồi thả để chọn, mở tay để trở lại\nF1: hiệu chỉnh tay mở · F2: hiệu chỉnh chụm\nC: đặt lại tâm di chuyển\nMất tay: ván tự tạm dừng; bấm Tiếp tục để chơi lại.',
+                Text(
+                  _bodyMode
+                      ? 'Dịch thân để đi, tay phải ngắm. Chụm cái–trỏ tay trái để bắn, thả để ngừng. Giơ tay phải cao hơn vai giữ 0,8 giây rồi hạ để mở cửa/lấy tiếp tế khi ở gần; ở chỗ khác thì nạp đạn. Giữ đủ 2 giây rồi hạ để đổi súng. Theo dõi tên hành động và thanh tiến độ. Mở một tay rồi nắm giữ 3 giây để bắt đầu/tiếp tục.'
+                      : 'Mở tay và dịch lòng bàn tay: di chuyển\nChụm ngón cái với ngón trỏ: ngắm và bắn ở mọi tư thế\nNâng nhanh bàn tay đang mở: lướt; về tâm để dùng lại\nNắm ngắn rồi mở: thay đạn\nNắm 0,8 giây: mở vòng thao tác\nHàng trên: trái nạp đạn, giữa ẩn, phải lướt né\nHàng giữa: trái đứng, giữa ngồi, phải nằm\nHàng dưới: trái băng bó, giữa đổi súng, phải tương tác\nChụm rồi thả để chọn, mở tay để trở lại\nF1: hiệu chỉnh tay mở · F2: hiệu chỉnh chụm\nC: đặt lại tâm di chuyển\nMở tay trước camera, nắm giữ 3 giây rồi mở tay để Bắt đầu hoặc Tiếp tục. Mất tay: ván tự tạm dừng; nhận lại tay rồi thực hiện cử chỉ này để chơi tiếp.',
                   style: TextStyle(color: _muted, height: 1.8),
                 ),
                 const SizedBox(height: 20),
@@ -2780,6 +3579,22 @@ class _SurvivalAppState extends State<SurvivalApp>
                       setState(() {});
                     },
                   ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Hiện camera góc nhỏ khi chơi'),
+                    subtitle: Text(
+                      hand.usesPhoneCamera
+                          ? 'Hiển thị hình ảnh bàn tay ở góc màn hình trong trận (tốn thêm một chút pin)'
+                          : 'Hiển thị khung hình bàn tay ở góc màn hình trong trận',
+                    ),
+                    value: settings.inGameCamera,
+                    onChanged: (v) {
+                      update(() => settings.inGameCamera = v);
+                      settings.inGameCamera = v;
+                      _syncHandPreview();
+                      setState(() {});
+                    },
+                  ),
                 ],
               ),
             ),
@@ -2799,104 +3614,255 @@ class _SurvivalAppState extends State<SurvivalApp>
     );
   }
 
-  Widget _handPreview() => _panel(
-    Padding(
-      padding: const EdgeInsets.all(7),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          AspectRatio(
-            aspectRatio: 4 / 3,
-            child: ValueListenableBuilder<Uint8List?>(
-              valueListenable: hand.preview,
-              builder: (context, bytes, child) => bytes == null
-                  ? const Center(
-                      child: Icon(
-                        Icons.videocam_outlined,
-                        color: _muted,
-                        size: 28,
-                      ),
-                    )
-                  : Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Image.memory(
-                          bytes,
-                          gaplessPlayback: true,
-                          fit: BoxFit.contain,
-                        ),
-                        CustomPaint(
-                          painter: _twoHandMode
-                              ? TownHandsPreviewPainter(
-                                  hand.latest,
-                                  swap: settings.swapHands,
-                                )
-                              : HandPreviewPainter(
-                                  hand.latest?.points ?? [],
-                                  hand.pinched,
+  Widget _handPreview({
+    bool compact = false,
+    bool inGame = false,
+  }) => RepaintBoundary(
+    child: _panel(
+      Padding(
+        padding: EdgeInsets.all(inGame ? 4 : 7),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AspectRatio(
+              aspectRatio: _showBodyCamera
+                  ? _motion.aspect
+                  : hand.previewAspectRatio,
+              child: _showBodyCamera
+                  ? AnimatedBuilder(
+                      animation: _motion,
+                      builder: (context, _) => _motion.preview == null
+                          ? const Center(
+                              child: Icon(
+                                Icons.accessibility_new,
+                                color: _muted,
+                                size: 28,
+                              ),
+                            )
+                          : Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Image.memory(
+                                  _motion.preview!,
+                                  gaplessPlayback: true,
+                                  fit: BoxFit.contain,
                                 ),
-                        ),
-                      ],
+                                if (_motion.fresh && _motion.frame != null)
+                                  CustomPaint(
+                                    painter: BodyOverlay(
+                                      _motion.frame!,
+                                      _motion.aspect,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                    )
+                  : ValueListenableBuilder<Uint8List?>(
+                      valueListenable: hand.preview,
+                      builder: (context, bytes, child) => bytes == null
+                          ? const Center(
+                              child: Icon(
+                                Icons.videocam_outlined,
+                                color: _muted,
+                                size: 28,
+                              ),
+                            )
+                          : Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Image.memory(
+                                  bytes,
+                                  gaplessPlayback: true,
+                                  fit: BoxFit.contain,
+                                ),
+                                CustomPaint(
+                                  painter: _twoHandMode
+                                      ? TownHandsPreviewPainter(
+                                          hand.latest,
+                                          swap: settings.swapHands,
+                                        )
+                                      : HandPreviewPainter(
+                                          hand.latest?.points ?? [],
+                                          hand.pinched,
+                                        ),
+                                ),
+                              ],
+                            ),
                     ),
             ),
-          ),
-          const SizedBox(height: 7),
-          Text(
-            _twoHandMode
-                ? (_model == null
-                      ? (hand.handReady('right')
-                            ? 'TAY PHẢI SẴN SÀNG · NẮM KHOẢNG 0,5s ĐỂ BẮT ĐẦU'
-                            : 'Đưa tay phải rõ vào khung hình để bắt đầu. ${hand.error ?? ''}')
-                      : !hand.twoHandsReady
-                      ? 'Cần hai tay rõ, tách nhau trong khung. ${hand.statusMessage}'
-                      : 'HAI TAY SẴN SÀNG · ${settings.swapHands ? 'PHẢI ĐI / TRÁI NGẮM' : 'TRÁI ĐI / PHẢI NGẮM'}')
-                : !hand.ready
-                ? hand.statusMessage
-                : hand.pinched
-                ? 'CHỤM: NGẮM VÀ BẮN'
-                : 'TAY ĐÃ SẴN SÀNG',
-            maxLines: 3,
-            style: TextStyle(
-              color:
-                  (_twoHandMode
-                      ? (_model == null
-                            ? hand.handReady('right')
-                            : hand.twoHandsReady)
-                      : hand.ready)
-                  ? _teal
-                  : _gold,
-              fontSize: 10,
-              height: 1.4,
-            ),
-          ),
-          if (_twoHandMode && _model == null)
-            Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: LinearProgressIndicator(
-                key: const ValueKey('start-fist-progress'),
-                value: _handInput.startFistProgress,
-                minHeight: 6,
-                color: _gold,
-                backgroundColor: const Color(0xff263b42),
-                semanticsLabel: 'Nắm tay phải để bắt đầu sinh tồn',
+            if (inGame)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _showBodyCamera
+                            ? (_motion.fresh
+                                  ? 'CƠ THỂ SẴN SÀNG'
+                                  : 'TÌM CƠ THỂ...')
+                            : _twoHandMode
+                            ? (hand.twoHandsReady
+                                  ? '2 TAY SẴN SÀNG'
+                                  : 'TÌM 2 TAY...')
+                            : (hand.ready
+                                  ? (hand.pinched ? 'CHỤM' : 'SẴN SÀNG')
+                                  : 'TÌM TAY...'),
+                        style: TextStyle(
+                          color:
+                              (_showBodyCamera
+                                  ? _motion.fresh
+                                  : (_twoHandMode
+                                        ? hand.twoHandsReady
+                                        : hand.ready))
+                              ? _teal
+                              : _gold,
+                          fontSize: 8,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: .5,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    if (_showBodyCamera || hand.usesLocalCamera)
+                      GestureDetector(
+                        onTap: _showVisionPerformance,
+                        child: Text(
+                          _showBodyCamera
+                              ? '${_motion.telemetry['result_fps'] != null ? (_motion.telemetry['result_fps'] as num).toStringAsFixed(0) : '—'} FPS'
+                              : '${hand.latest?.number('result_fps')?.toStringAsFixed(0) ?? '—'} FPS',
+                          style: const TextStyle(color: _muted, fontSize: 8),
+                        ),
+                      ),
+                  ],
+                ),
+              )
+            else ...[
+              const SizedBox(height: 7),
+              Text(
+                _showBodyCamera
+                    ? (_motion.fresh
+                          ? 'CƠ THỂ SẴN SÀNG · TAY PHẢI NGẮM, CHỤM CÁI–TRỎ TAY TRÁI ĐỂ BẮN'
+                          : _motion.status)
+                    : _twoHandMode
+                    ? (_model == null
+                          ? (hand.handReady('right')
+                                ? (_practiceMode
+                                      ? 'TAY PHẢI SẴN SÀNG · NẮM 3s VÀO SINH TỒN'
+                                      : 'TAY PHẢI SẴN SÀNG · NẮM KHOẢNG 0,5s ĐỂ BẮT ĐẦU')
+                                : hand.statusMessage)
+                          : !hand.twoHandsReady
+                          ? 'Cần hai tay rõ, tách nhau trong khung. ${hand.statusMessage}'
+                          : 'HAI TAY SẴN SÀNG · ${settings.swapHands ? 'PHẢI ĐI / TRÁI NGẮM' : 'TRÁI ĐI / PHẢI NGẮM'}')
+                    : !hand.ready
+                    ? hand.statusMessage
+                    : hand.pinched
+                    ? 'CHỤM: NGẮM VÀ BẮN'
+                    : 'TAY ĐÃ SẴN SÀNG',
+                maxLines: 3,
+                style: TextStyle(
+                  color:
+                      (_showBodyCamera
+                          ? _motion.fresh
+                          : (_twoHandMode
+                                ? (_model == null
+                                      ? hand.handReady('right')
+                                      : hand.twoHandsReady)
+                                : hand.ready))
+                      ? _teal
+                      : _gold,
+                  fontSize: 10,
+                  height: 1.4,
+                ),
               ),
-            ),
-          if (_twoHandMode && _model == null)
-            const Padding(
-              padding: EdgeInsets.only(top: 6),
-              child: Text(
-                'NẮM TAY PHẢI 0,5s: BẮT ĐẦU SINH TỒN.\nSau đó thả tay phải và mở cả hai tay để vào ván.\nNắm ngắn tay đi: đổi tư thế. Chụm ngắn: cửa/ẩn; giữ 0,8s/thả: băng bó.\nNắm ngắn tay ngắm: nạp; giữ 0,8s/thả: đổi súng.\nNắm tay đi 0,8s: bảng chọn bằng tay.',
-                style: TextStyle(color: _muted, fontSize: 10, height: 1.5),
-              ),
-            ),
-          if (!(_twoHandMode
-              ? (_model == null ? hand.handReady('right') : hand.twoHandsReady)
-              : hand.ready))
-            TextButton(
-              onPressed: hand.retry,
-              child: const Text('Kết nối lại', style: TextStyle(fontSize: 10)),
-            ),
-        ],
+              if (_showBodyCamera || hand.usesLocalCamera) ...[
+                const SizedBox(height: 6),
+                Text(
+                  _showBodyCamera
+                      ? '${_motion.telemetry['accelerator']?.toString().toUpperCase() ?? 'GPU'} · ${_motion.telemetry['result_fps'] != null ? (_motion.telemetry['result_fps'] as num).toStringAsFixed(1) : '—'} FPS · ${_motion.telemetry['processing_ms'] != null ? (_motion.telemetry['processing_ms'] as num).toStringAsFixed(0) : '—'} ms'
+                      : '${hand.latest?.text('accelerator', 'Đang nạp').toUpperCase() ?? 'ĐANG NẠP'} · ${hand.latest?.number('result_fps')?.toStringAsFixed(1) ?? '—'} FPS · ${hand.latest?.number('processing_ms')?.toStringAsFixed(0) ?? '—'} ms',
+                  key: const ValueKey('hand-preview-performance'),
+                  style: const TextStyle(color: _muted, fontSize: 10),
+                ),
+                TextButton.icon(
+                  key: const ValueKey('show-vision-performance'),
+                  onPressed: _showVisionPerformance,
+                  icon: const Icon(Icons.speed, size: 14),
+                  label: const Text(
+                    'Thông số FPS / GPU',
+                    style: TextStyle(fontSize: 10),
+                  ),
+                ),
+                TextButton.icon(
+                  key: const ValueKey('hand-preview-diagnostics'),
+                  onPressed: () async {
+                    await Clipboard.setData(
+                      ClipboardData(
+                        text:
+                            '${hand.cameraDiagnostics}\n${VisionMetrics(hand.latest?.data).report(pointerSensitivity: settings.sensitivity, movementSensitivity: settings.movementSensitivity)}',
+                      ),
+                    );
+                    if (mounted) {
+                      setState(
+                        () => _hint =
+                            'Đã sao chép chẩn đoán camera. Bạn có thể dán vào cuộc trò chuyện.',
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.copy, size: 14),
+                  label: const Text(
+                    'Sao chép chẩn đoán camera',
+                    style: TextStyle(fontSize: 10),
+                  ),
+                ),
+              ],
+              if (!compact && _twoHandMode && _model == null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: LinearProgressIndicator(
+                    key: const ValueKey('start-fist-progress'),
+                    value: _handInput.startFistProgress,
+                    minHeight: 6,
+                    color: _gold,
+                    backgroundColor: const Color(0xff263b42),
+                    semanticsLabel: 'Nắm tay phải để bắt đầu sinh tồn',
+                  ),
+                ),
+              if (!compact && _twoHandMode && _model == null)
+                const Padding(
+                  padding: EdgeInsets.only(top: 6),
+                  child: Text(
+                    'NẮM TAY PHẢI 0,5s: BẮT ĐẦU SINH TỒN.\nSau đó thả tay phải và mở cả hai tay để vào ván.\nNắm ngắn tay đi: đổi tư thế. Chụm ngắn: cửa/ẩn; giữ 0,8s/thả: băng bó.\nNắm ngắn tay ngắm: nạp; giữ 0,8s/thả: đổi súng.\nNắm tay đi 0,8s: bảng chọn bằng tay.',
+                    style: TextStyle(color: _muted, fontSize: 10, height: 1.5),
+                  ),
+                ),
+              if (!(_showBodyCamera
+                  ? _motion.fresh
+                  : (_twoHandMode
+                        ? (_model == null
+                              ? hand.handReady('right')
+                              : hand.twoHandsReady)
+                        : hand.ready)))
+                TextButton(
+                  onPressed: () {
+                    if (_showBodyCamera) {
+                      _motion.start(cameraIndex: settings.cameraIndex);
+                    } else {
+                      hand.retry();
+                    }
+                  },
+                  child: const Text(
+                    'Kết nối lại',
+                    style: TextStyle(fontSize: 10),
+                  ),
+                ),
+            ],
+          ],
+        ),
       ),
     ),
   );

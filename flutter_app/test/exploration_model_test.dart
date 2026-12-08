@@ -345,7 +345,11 @@ void main() {
     'hand movement, pinch aim, fist reload and lost tracking drive the new game',
     () {
       var time = 0;
-      final hand = HandBridge(autoLaunch: false, clock: () => time);
+      final hand = HandBridge(
+        usePhoneCamera: false,
+        autoLaunch: false,
+        clock: () => time,
+      );
       addTearDown(hand.dispose);
       var sequence = 0;
       void packet(

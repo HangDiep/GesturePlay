@@ -1,7 +1,9 @@
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../dead_signal/settings.dart';
 import '../services/hand_bridge.dart';
+import '../services/vision_performance_panel.dart';
+import '../services/vision_metrics.dart';
 import '../survival/hand_preview.dart';
 import 'ui.dart';
 
@@ -15,10 +17,14 @@ class ConnectionPage extends StatefulWidget {
 
 class _ConnectionPageState extends State<ConnectionPage> {
   late final _camera = TextEditingController(
-    text: '${widget.settings.cameraIndex}',
+    text:
+        '${widget.hand.usesPhoneCamera ? widget.settings.cameraIndex.clamp(0, 1) : widget.settings.cameraIndex}',
   );
-  late String _backend = widget.settings.backend;
+  late String _backend = widget.hand.usesPhoneCamera
+      ? 'auto'
+      : widget.settings.backend;
   late bool _two = widget.settings.controlMode != 'oneHand';
+  late String _accelerator = widget.settings.handAccelerator;
   bool _busy = false;
   String? _message;
   final _centers = <String, Offset>{};
@@ -32,7 +38,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
 
   Future<void> _connect() async {
     final index = int.tryParse(_camera.text);
-    if (index == null || index < 0 || index > 20) {
+    if (index == null || index < 0 || index > (hand.usesPhoneCamera ? 1 : 20)) {
       setState(() => _message = 'Chọn chỉ số camera từ 0 đến 20.');
       return;
     }
@@ -44,6 +50,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
       settings.cameraIndex = index;
       settings.backend = _backend;
       settings.controlMode = _two ? 'twoHands' : 'oneHand';
+      settings.handAccelerator = _accelerator;
+      hand.accelerator = _accelerator;
       if (index != hand.cameraIndex || _backend != hand.backend) {
         await hand.configure(index, _backend);
       } else {
@@ -55,7 +63,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
       if (mounted) {
         setState(
           () => _message =
-              'Chưa kết nối được webcam. Kiểm tra phần nhận diện rồi thử lại.',
+              'Chưa kết nối được ${hand.cameraLabel}. Kiểm tra phần nhận diện rồi thử lại.',
         );
       }
     } finally {
@@ -87,8 +95,9 @@ class _ConnectionPageState extends State<ConnectionPage> {
   @override
   Widget build(BuildContext context) => PortalPage(
     title: 'Kết nối & hiệu chỉnh',
-    subtitle:
-        'Kiểm tra webcam và cử chỉ trước khi vào thị trấn. Camera chỉ được mở khi bạn chọn kết nối hoặc chế độ điều khiển tay.',
+    subtitle: widget.hand.usesPhoneCamera
+        ? 'Đặt điện thoại nằm ngang trên giá đỡ, mở camera trước và đưa rõ hai tay vào khung. Camera chỉ mở khi bạn kết nối hoặc chọn điều khiển tay.'
+        : 'Kiểm tra webcam và cử chỉ trước khi vào thị trấn. Camera chỉ được mở khi bạn chọn kết nối hoặc chế độ điều khiển tay.',
     child: AnimatedBuilder(
       animation: hand,
       builder: (context, _) {
@@ -100,9 +109,9 @@ class _ConnectionPageState extends State<ConnectionPage> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'WEBCAM',
-                style: TextStyle(
+              Text(
+                hand.usesPhoneCamera ? 'CAMERA ĐIỆN THOẠI' : 'WEBCAM',
+                style: const TextStyle(
                   color: gold,
                   letterSpacing: 2,
                   fontWeight: FontWeight.bold,
@@ -110,7 +119,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
               ),
               const SizedBox(height: 16),
               AspectRatio(
-                aspectRatio: 4 / 3,
+                aspectRatio: hand.previewAspectRatio,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(12),
                   child: ColoredBox(
@@ -118,19 +127,20 @@ class _ConnectionPageState extends State<ConnectionPage> {
                     child: ValueListenableBuilder<Uint8List?>(
                       valueListenable: hand.preview,
                       builder: (context, bytes, _) => bytes == null
-                          ? const Center(
+                          ? Center(
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(
+                                  const Icon(
                                     Icons.videocam_off_outlined,
                                     color: muted,
                                     size: 44,
                                   ),
-                                  SizedBox(height: 12),
+                                  const SizedBox(height: 12),
                                   Text(
-                                    'Chưa có hình webcam',
-                                    style: TextStyle(color: muted),
+                                    hand.previewPlaceholder,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(color: muted),
                                   ),
                                 ],
                               ),
@@ -204,10 +214,34 @@ class _ConnectionPageState extends State<ConnectionPage> {
                 ],
               ),
               const SizedBox(height: 10),
-              Text(
-                'Camera ${packet?.number('camera_fps')?.toStringAsFixed(0) ?? '—'} FPS · Nhận diện ${packet?.number('result_fps')?.toStringAsFixed(0) ?? '—'} FPS',
-                style: const TextStyle(color: muted, fontSize: 11),
+              VisionPerformancePanel(
+                data: packet?.data,
+                pointerSensitivity: settings.sensitivity,
+                movementSensitivity: settings.movementSensitivity,
+                fresh: hand.hasFreshResult,
               ),
+              if (hand.usesLocalCamera) ...[
+                const SizedBox(height: 8),
+                TextButton.icon(
+                  key: const ValueKey('camera-diagnostics'),
+                  onPressed: () async {
+                    await Clipboard.setData(
+                      ClipboardData(
+                        text:
+                            '${hand.cameraDiagnostics}\n${VisionMetrics(packet?.data).report(pointerSensitivity: settings.sensitivity, movementSensitivity: settings.movementSensitivity)}',
+                      ),
+                    );
+                    if (mounted) {
+                      setState(
+                        () => _message =
+                            'Đã sao chép chẩn đoán camera. Bạn có thể gửi nội dung này khi cần hỗ trợ.',
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.copy, size: 16),
+                  label: const Text('Sao chép chẩn đoán camera'),
+                ),
+              ],
             ],
           ),
         );
@@ -241,32 +275,79 @@ class _ConnectionPageState extends State<ConnectionPage> {
                 ],
               ),
               const SizedBox(height: 18),
-              TextField(
-                key: const ValueKey('camera-index'),
-                controller: _camera,
-                keyboardType: TextInputType.number,
-                enabled: !_busy,
-                decoration: const InputDecoration(
-                  labelText: 'Chỉ số webcam',
-                  helperText: 'Thường là 0; thử 1 nếu dùng camera ngoài.',
-                ),
-              ),
-              const SizedBox(height: 18),
-              DropdownButtonFormField<String>(
-                initialValue: _backend,
-                decoration: const InputDecoration(labelText: 'Cách mở camera'),
-                items: const [
-                  DropdownMenuItem(value: 'dshow', child: Text('DirectShow')),
-                  DropdownMenuItem(
-                    value: 'msmf',
-                    child: Text('Media Foundation'),
+              if (hand.usesPhoneCamera)
+                DropdownButtonFormField<int>(
+                  key: const ValueKey('phone-camera'),
+                  initialValue: int.tryParse(_camera.text) ?? 0,
+                  decoration: const InputDecoration(
+                    labelText: 'Camera điện thoại',
                   ),
-                  DropdownMenuItem(value: 'auto', child: Text('Tự động')),
-                ],
-                onChanged: _busy
-                    ? null
-                    : (v) => setState(() => _backend = v ?? 'dshow'),
-              ),
+                  items: const [
+                    DropdownMenuItem(value: 0, child: Text('Camera trước')),
+                    DropdownMenuItem(value: 1, child: Text('Camera sau')),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (value) =>
+                            setState(() => _camera.text = '${value ?? 0}'),
+                )
+              else
+                TextField(
+                  key: const ValueKey('camera-index'),
+                  controller: _camera,
+                  keyboardType: TextInputType.number,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(
+                    labelText: 'Chỉ số webcam',
+                    helperText: 'Thường là 0; thử 1 nếu dùng camera ngoài.',
+                  ),
+                ),
+              if (hand.usesLocalCamera) ...[
+                const SizedBox(height: 18),
+                DropdownButtonFormField<String>(
+                  key: const ValueKey('hand-accelerator'),
+                  initialValue: _accelerator,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Xử lý nhận diện',
+                    helperText: 'Chọn chế độ rồi nhấn Kết nối.',
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'auto',
+                      child: Text('Tự động tăng tốc'),
+                    ),
+                    DropdownMenuItem(value: 'gpu', child: Text('Đồ họa (GPU)')),
+                    DropdownMenuItem(
+                      value: 'cpu',
+                      child: Text('Tương thích (CPU)'),
+                    ),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (v) => setState(() => _accelerator = v ?? 'auto'),
+                ),
+              ],
+              if (!hand.usesLocalCamera) ...[
+                const SizedBox(height: 18),
+                DropdownButtonFormField<String>(
+                  initialValue: _backend,
+                  decoration: const InputDecoration(
+                    labelText: 'Cách mở camera',
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 'dshow', child: Text('DirectShow')),
+                    DropdownMenuItem(
+                      value: 'msmf',
+                      child: Text('Media Foundation'),
+                    ),
+                    DropdownMenuItem(value: 'auto', child: Text('Tự động')),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (v) => setState(() => _backend = v ?? 'dshow'),
+                ),
+              ],
               const SizedBox(height: 20),
               Wrap(
                 spacing: 10,

@@ -25,7 +25,7 @@ Future<void> capture(WidgetTester tester, String name) async {
 }
 
 Widget app() => ExplorationApp(
-  bridge: HandBridge(autoLaunch: false),
+  bridge: HandBridge(usePhoneCamera: false, autoLaunch: false),
   settings: SignalSettings(),
   audioEnabled: false,
 );

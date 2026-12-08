@@ -12,6 +12,9 @@ import 'player_pages.dart';
 import 'result_journal.dart';
 import 'result_widgets.dart';
 import 'ui.dart';
+import 'api_gateway.dart';
+import 'data_sync.dart';
+import 'admin_page.dart';
 
 class GesturePlayApp extends StatelessWidget {
   const GesturePlayApp({
@@ -54,20 +57,75 @@ class _AccountGate extends StatefulWidget {
   State<_AccountGate> createState() => _AccountGateState();
 }
 
-class _AccountGateState extends State<_AccountGate> {
+class _AccountGateState extends State<_AccountGate>
+    with WidgetsBindingObserver {
   late final hand = widget.bridge ?? HandBridge();
   PlayerProfile? _player;
   SignalSettings? _settings;
   TownArt? _art;
   ResultJournal? _journal;
+  AccountDataSync? _dataSync;
+  Timer? _syncTimer;
+  bool _restoring = false;
+  bool _loggingOut = false;
+  String? _startupError;
+  ApiAccountGateway? get _api => widget.gateway is ApiAccountGateway
+      ? widget.gateway as ApiAccountGateway
+      : null;
   @override
   void initState() {
     super.initState();
     _art = widget.art;
+    WidgetsBinding.instance.addObserver(this);
+    _api?.addListener(_sessionChanged);
+    if (_api != null) {
+      _restoring = true;
+      unawaited(_restore());
+    }
+  }
+
+  Future<void> _restore() async {
+    try {
+      await _api!.initialize();
+      final player = await _api!.restoreSession();
+      if (player != null && mounted) await _enter(player);
+    } catch (_) {
+      _startupError =
+          'Chưa khôi phục được phiên đăng nhập. Bạn có thể đăng nhập lại hoặc chơi trải nghiệm.';
+    } finally {
+      if (mounted) setState(() => _restoring = false);
+    }
+  }
+
+  void _sessionChanged() {
+    if (!mounted || _api?.needsSignIn != true || _player == null) return;
+    hand.stop();
+    _syncTimer?.cancel();
+    _dataSync?.dispose();
+    _journal?.dispose();
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    setState(() {
+      _player = null;
+      _settings = null;
+      _journal = null;
+      _dataSync = null;
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_journal?.sync() ?? Future.value());
+      unawaited(_dataSync?.sync() ?? Future.value());
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _api?.removeListener(_sessionChanged);
+    _syncTimer?.cancel();
+    _dataSync?.dispose();
     hand.stop();
     _journal?.dispose();
     if (widget.bridge == null) hand.dispose();
@@ -76,10 +134,31 @@ class _AccountGateState extends State<_AccountGate> {
   }
 
   Future<void> _enter(PlayerProfile profile) async {
-    final settings = SignalSettings(storageKey: 'player.${profile.id}.signal');
+    // Keep existing preview camera/sensitivity settings when updating the APK.
+    final prefix = _api == null || profile.preview
+        ? 'player.${profile.id}'
+        : 'player.${_api!.storageScope}.${profile.id}';
+    final settings = SignalSettings(storageKey: '$prefix.signal');
     await settings.load();
+    AccountDataSync? sync;
+    if (!profile.preview && widget.gateway is AccountDataGateway) {
+      sync = AccountDataSync(
+        gateway: widget.gateway as AccountDataGateway,
+        settings: settings,
+        storageKey: '$prefix.account-data.v1',
+      );
+      await sync.load();
+      if (_api?.offline != true) await sync.sync(pull: true);
+    }
+    if (!profile.preview && _api != null && _api!.player?.id != profile.id) {
+      sync?.dispose();
+      throw const AccountFailure(
+        'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+      );
+    }
     final art = _art ?? await TownArt.load();
     if (!mounted) {
+      sync?.dispose();
       if (_art == null && widget.art == null) art.dispose();
       return;
     }
@@ -88,19 +167,31 @@ class _AccountGateState extends State<_AccountGate> {
       playerId: profile.id,
       preview: profile.preview,
       gateway: widget.gateway,
+      storage: PreferenceResultStorage(prefix),
     );
-    await journal.load();
+    await journal.load(refreshRemote: false);
     if (!mounted) {
       journal.dispose();
+      sync?.dispose();
       return;
     }
     _journal?.dispose();
+    _dataSync?.dispose();
+    _syncTimer?.cancel();
     setState(() {
       _art = art;
       _player = profile;
       _settings = settings;
       _journal = journal;
+      _dataSync = sync;
+      _startupError = null;
     });
+    journal.startAutoSync();
+    if (sync != null) {
+      _syncTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+        if (sync!.pendingCount > 0) unawaited(sync.sync());
+      });
+    }
   }
 
   Future<void> _page(Widget page) async {
@@ -111,14 +202,25 @@ class _AccountGateState extends State<_AccountGate> {
   }
 
   Future<void> _logout() async {
+    if (_loggingOut) return;
+    _loggingOut = true;
     hand.stop();
-    if (_player?.preview != true) await widget.gateway.signOut();
+    try {
+      if (_player?.preview != true) await widget.gateway.signOut();
+    } catch (_) {
+      _loggingOut = false;
+      rethrow;
+    }
     if (!mounted) return;
+    _syncTimer?.cancel();
+    _dataSync?.dispose();
     _journal?.dispose();
     setState(() {
       _player = null;
       _settings = null;
       _journal = null;
+      _dataSync = null;
+      _loggingOut = false;
     });
   }
 
@@ -138,8 +240,23 @@ class _AccountGateState extends State<_AccountGate> {
 
   @override
   Widget build(BuildContext context) {
+    if (_restoring) {
+      return const Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircularProgressIndicator(),
+              SizedBox(height: 16),
+              Text('Đang mở hồ sơ người chơi…'),
+            ],
+          ),
+        ),
+      );
+    }
     final player = _player;
     if (player == null) {
+      if (_startupError != null && _api != null) _api!.notice = _startupError;
       return AuthScreen(
         gateway: widget.gateway,
         onAuthenticated: _enter,
@@ -168,6 +285,8 @@ class _AccountGateState extends State<_AccountGate> {
           profile: player,
           records: _journal!.records,
           journal: _journal,
+          dataSync: _dataSync,
+          serverUrl: _api?.serverUrl,
           onRename: _rename,
         ),
       ),
@@ -187,11 +306,28 @@ class _AccountGateState extends State<_AccountGate> {
           settings: _settings,
           art: _art,
           practice: true,
+          previewAccount: player.preview,
+          results: _journal,
+          onResult: _result,
+          onResultDetails: (result) =>
+              _page(RoundDetailPage(result: result, journal: _journal)),
+          onPracticeProgress: (lesson, completed) => unawaited(
+            _dataSync?.recordPractice(lesson, completed) ?? Future.value(),
+          ),
           stopBridgeOnDispose: false,
         ),
       ),
       onLogout: _logout,
       onResult: _result,
+      isAdmin: player.isAdmin,
+      onAdmin: player.isAdmin && widget.gateway is AdminGateway
+          ? () => _page(
+              AdminDashboardPage(
+                gateway: widget.gateway,
+                currentAdminId: player.id,
+              ),
+            )
+          : null,
     );
   }
 }

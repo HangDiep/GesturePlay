@@ -256,15 +256,18 @@ class FieldWorld {
     ]);
     // Facades face the main lane, leaving a sidewalk outside each footprint.
     for (final x in [280.0, 790.0, 1410.0, 1920.0]) {
+      final width = (x == 790.0 || x == 1410.0)
+          ? 220.0
+          : (x == 1920.0 ? 230.0 : 250.0);
       for (final y in [420.0, 900.0, 1470.0]) {
-        prop(0, x, y, 210, 110, 310, 300);
+        prop(0, x, y - 25, width, 160, 310, 300);
       }
     }
     prop(1, 1100, 200, 300, 65, 360, 260, solid: false);
-    prop(3, 745, 1140, 180, 90, 255, 205);
-    prop(5, 1360, 1140, 85, 65, 150, 175);
-    prop(10, 1590, 1140, 175, 125, 230, 205);
-    prop(10, 490, 160, 175, 110, 215, 180);
+    prop(3, 745, 1140, 220, 115, 255, 205);
+    prop(5, 1360, 1140, 140, 95, 150, 175);
+    prop(10, 1590, 1140, 200, 145, 230, 205);
+    prop(10, 490, 160, 190, 130, 215, 180);
     for (final x in [900.0, 1300.0]) {
       for (final y in [490.0, 980.0, 1370.0, 1660.0]) {
         prop(6, x, y, 22, 22, 64, 135);
@@ -318,30 +321,33 @@ class FieldWorld {
     // Eastern temple courtyard: gateways, low walls and two ways around cover.
     for (final x in [2600.0, 3950.0]) {
       for (final y in [420.0, 1320.0]) {
-        prop(0, x, y, 210, 110, 310, 300);
+        prop(0, x, y - 25, 260, 160, 310, 300);
       }
     }
     prop(1, 3410, 260, 260, 60, 350, 260, solid: false);
-    prop(5, 3390, 470, 95, 70, 180, 210);
-    prop(5, 3740, 900, 95, 70, 180, 210);
-    prop(10, 3980, 1050, 185, 135, 250, 220);
+    prop(5, 3390, 470, 140, 95, 180, 210);
+    prop(5, 3740, 900, 140, 95, 180, 210);
+    prop(10, 3980, 1050, 200, 145, 250, 220);
     for (final x in [2860.0, 3070.0, 3700.0, 3920.0]) {
       prop(4, x, 850, 150, 35, 180, 100);
     }
     // Southern night market has tighter alleys and supply cover.
     for (final x in [250.0, 650.0, 1550.0, 1950.0]) {
+      final width = (x == 250.0 || x == 1950.0) ? 230.0 : 260.0;
       for (final y in [2180.0, 2720.0, 3250.0]) {
-        prop(0, x, y, 210, 110, 310, 300);
+        final depth = y == 3250.0 ? 140.0 : 160.0;
+        final dy = y == 3250.0 ? y - 15 : y - 25;
+        prop(0, x, dy, width, depth, 310, 300);
       }
     }
     for (final x in [880.0, 1320.0]) {
       for (final y in [2230.0, 2780.0, 3290.0]) {
-        prop(5, x, y, 65, 55, 120, 145);
+        prop(5, x, y, 110, 80, 120, 145);
         prop(8, x - 90, y + 30, 60, 45, 90, 80);
       }
     }
-    prop(3, 1800, 1920, 180, 85, 255, 205);
-    prop(3, 2800, 1850, 180, 85, 255, 205);
+    prop(3, 1800, 1920, 220, 115, 255, 205);
+    prop(3, 2800, 1850, 220, 115, 255, 205);
     prop(9, 2940, 1310, 160, 28, 210, 105);
     hidingSpots.addAll(const [
       HidingSpot('Bụi cây đầu phố', Offset(1250, 1530)),

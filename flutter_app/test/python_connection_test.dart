@@ -31,6 +31,7 @@ void main() {
       process.stdout.transform(utf8.decoder).listen(serviceLog.write);
       process.stderr.transform(utf8.decoder).listen(serviceLog.write);
       final hand = HandBridge(
+        usePhoneCamera: false,
         autoLaunch: false,
         uri: Uri.parse('ws://127.0.0.1:$port'),
       );
@@ -69,6 +70,7 @@ void main() {
       socket.listen((_) {}, onDone: disconnected.complete);
     });
     final hand = HandBridge(
+      usePhoneCamera: false,
       autoLaunch: false,
       uri: Uri.parse('ws://127.0.0.1:${server.port}'),
     );

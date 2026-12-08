@@ -191,7 +191,11 @@ void main() {
     'one-hand skill wheel selects a posture without firing or moving on resume',
     () {
       final m = town();
-      final bridge = HandBridge(autoLaunch: false, clock: () => 0);
+      final bridge = HandBridge(
+        usePhoneCamera: false,
+        autoLaunch: false,
+        clock: () => 0,
+      );
       addTearDown(bridge.dispose);
       final input = TownHandInput();
       var seq = 0;

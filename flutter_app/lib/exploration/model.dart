@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'world.dart';
 import '../survival/rules.dart';
 import '../survival/gear.dart';
+import '../expedition/mission.dart';
 export '../survival/gear.dart';
 
 enum FieldPhase { ready, playing, paused, won, lost }
@@ -134,6 +135,8 @@ class BossRift {
 }
 
 class ExplorationModel {
+  ExpeditionMission? expedition;
+  Color? outfitTint, weaponTint;
   ExplorationModel(
     FieldMap map, {
     int seed = 42,
@@ -175,6 +178,7 @@ class ExplorationModel {
   final bool practice;
   final TownDifficulty difficulty;
   Offset? practiceTarget;
+  bool practiceShootingTarget = false;
   void pickupPracticeGuns() {
     for (final kind in GunKind.values) {
       gunSlots[kind]!
@@ -341,13 +345,15 @@ class ExplorationModel {
   double get rescueIn => practice
       ? TownRules.duration
       : math.max(0, (survival ? TownRules.duration : rescueAt) - elapsed);
-  String get objective => survival
-      ? 'Sống sót ${rescueIn.ceil()} giây • Lõi tín hiệu tùy chọn $cores/3'
-      : cores < 3
-      ? 'Tìm 3 lõi tín hiệu. Cứu hộ đến sau 3 phút.'
-      : rescueIn > 0
-      ? 'Đã đủ lõi • Chờ cứu hộ ${rescueIn.ceil()}s'
-      : 'Cứu hộ đã tới! Trở về vòng sáng xanh.';
+  String get objective =>
+      expedition?.objective ??
+      (survival
+          ? 'Sống sót ${rescueIn.ceil()} giây • Lõi tín hiệu tùy chọn $cores/3'
+          : cores < 3
+          ? 'Tìm 3 lõi tín hiệu. Cứu hộ đến sau 3 phút.'
+          : rescueIn > 0
+          ? 'Đã đủ lõi • Chờ cứu hộ ${rescueIn.ceil()}s'
+          : 'Cứu hộ đã tới! Trở về vòng sáng xanh.');
   bool get finished => phase == FieldPhase.won || phase == FieldPhase.lost;
   int get aliveCount => enemies.where((e) => e.alive).length;
   bool get jammed => enemies.any(
@@ -359,7 +365,8 @@ class ExplorationModel {
   );
   int get score => practice
       ? 0
-      : cores * 300 +
+      : (expedition?.found.length ?? 0) * 300 +
+            cores * 300 +
             kills * 100 +
             (phase == FieldPhase.won
                 ? (survival ? 1500 : 1000) + health.floor() * 5
@@ -478,7 +485,10 @@ class ExplorationModel {
         direction.distance > .1 &&
         _footstepCooldown == 0) {
       _footstepCooldown = stance == PlayerStance.prone ? 1.2 : .75;
-      _emitNoise(running ? 520 : TownRules.stanceNoise[stance.index]);
+      _emitNoise(
+        (running ? 520 : TownRules.stanceNoise[stance.index]) *
+            (expedition?.noiseScale ?? 1),
+      );
     }
     stamina = (stamina + (running ? -22 : 16) * dt).clamp(0, 100);
     if (rollFor > 0) {
@@ -489,6 +499,7 @@ class ExplorationModel {
         player,
         direction *
             (running ? 280 : walkingSpeed) *
+            (expedition?.movementScale ?? 1) *
             dt *
             (stanceFor > 0 ? .5 : 1),
       );
@@ -503,12 +514,13 @@ class ExplorationModel {
     if (firing) shoot(aim);
     final times = survival ? TownRules.waveTimes : waveTimes;
     final kinds = survival ? TownRules.waveKinds : waveKinds;
-    while (wave < times.length && elapsed >= times[wave]) {
+    while (!practice && wave < times.length && elapsed >= times[wave]) {
       pending.addAll(kinds[wave].map((i) => CreatureKind.values[i]));
       wave++;
       notice('Đợt $wave/5 — sinh vật đang truy tìm bạn.', 'alarm');
     }
-    if (pending.isNotEmpty &&
+    if (!practice &&
+        pending.isNotEmpty &&
         aliveCount < (survival ? TownRules.maxAlive : 9)) {
       spawn(pending.removeAt(0));
     }
@@ -569,15 +581,26 @@ class ExplorationModel {
     if (active && healing && healFor == 0) {
       _healing = false;
       medkits--;
+      if (expedition != null) expedition!.medkitsUsed++;
       health = math.min(100, health + 40);
       notice('Băng bó xong: +40 máu.');
     }
+    expedition?.update(this, dt);
     if (survival && !practice && active && elapsed >= TownRules.duration) {
       elapsed = TownRules.duration;
-      phase = FieldPhase.won;
+      phase = expedition == null ? FieldPhase.won : FieldPhase.lost;
+      if (expedition != null) {
+        deathReason =
+            'Hết thời gian sơ tán. Vật phẩm và thành tích đã đạt vẫn được ghi nhận.';
+      }
       _stopCombatInput();
       pending.clear();
-      notice('Tín hiệu đã được giữ. Bạn sống sót!', 'win');
+      notice(
+        expedition == null
+            ? 'Tín hiệu đã được giữ. Bạn sống sót!'
+            : deathReason,
+        expedition == null ? 'win' : 'alarm',
+      );
     } else if (!survival &&
         active &&
         rescueIn == 0 &&
@@ -1193,7 +1216,7 @@ class ExplorationModel {
   String? get interactionLabel {
     final s = nearbyStash;
     if (s != null) {
-      return 'E · ${s.opened ? 'NHẶT TIẾP' : 'MỞ'} ${s.name.toUpperCase()}';
+      return 'E · ${s.opened ? 'NHẶT TIẾP' : 'MỞ'} ${s.name.toUpperCase()}${s.id == 'armory' && !s.opened ? ' · GÂY TIẾNG ĐỘNG' : ''}';
     }
     final d = nearbyDoor;
     if (d == null) return null;
@@ -1250,8 +1273,17 @@ class ExplorationModel {
         notice('Túi đang đầy. Phần tiếp tế còn lại được giữ trong hòm.');
         return false;
       }
+      final firstOpening = !stash.opened;
       stash.opened = true;
-      notice('Đã lấy tiếp tế. Đạn/túi máu còn dư vẫn ở trong hòm.');
+      if (firstOpening && stash.id == 'armory') {
+        _emitNoise(1300);
+        notice(
+          'Hòm vũ khí gây tiếng động! Quái gần đó đang điều tra. Đạn còn dư vẫn trong hòm.',
+          'alarm',
+        );
+      } else {
+        notice('Đã lấy tiếp tế. Đạn/túi máu còn dư vẫn ở trong hòm.');
+      }
       return true;
     }
     final door = nearbyDoor;
@@ -1315,6 +1347,7 @@ class ExplorationModel {
     rollDirection = lastMove;
     rollFor = .22;
     rollCooldown = 3;
+    if (expedition != null) expedition!.dodges++;
     stamina -= 25;
     return true;
   }
@@ -1385,6 +1418,7 @@ class ExplorationModel {
       var nearest = 1.0;
       Creature? target;
       var blocked = false;
+      var trainingHit = false;
       for (final obstacle
           in survival
               ? world.shotObstacles(lowShot: bullet.lowShot)
@@ -1403,9 +1437,22 @@ class ExplorationModel {
           blocked = false;
         }
       }
+      if (practice && practiceShootingTarget && practiceTarget != null) {
+        final t = _circleHit(bullet.position, next, practiceTarget!, 24);
+        if (t != null && t < nearest) {
+          nearest = t;
+          target = null;
+          blocked = false;
+          trainingHit = true;
+        }
+      }
       bullet.position += (next - bullet.position) * nearest;
       bullet.life -= dt;
-      if (target != null && !blocked) {
+      if (trainingHit) {
+        if (bullet.shotId == 0 || _landedShots.add(bullet.shotId)) hits++;
+        effects.add(FieldEffect(bullet.position, 'spark', .2));
+        bullet.life = 0;
+      } else if (target != null && !blocked) {
         hit(target, bullet.damage);
         if (bullet.shotId == 0 || _landedShots.add(bullet.shotId)) hits++;
         bullet.life = 0;
@@ -1453,6 +1500,9 @@ class ExplorationModel {
       e.castFor = 0;
       e.castTarget = null;
       kills++;
+      if (e.kind == CreatureKind.boss && expedition != null) {
+        expedition!.bossKills++;
+      }
       sound = 'kill';
       soundSerial++;
     } else if (survival && e.casting && e.kind != CreatureKind.boss) {

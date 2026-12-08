@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'models.dart';
 import 'ui.dart';
+import 'api_gateway.dart';
+import 'server_page.dart';
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({
@@ -172,6 +174,30 @@ class _AuthScreenState extends State<AuthScreen> {
                           style: const TextStyle(color: muted, height: 1.5),
                         ),
                         const SizedBox(height: 20),
+                        if (widget.gateway
+                            case final ApiAccountGateway api) ...[
+                          if (api.notice != null) ...[
+                            note(api.notice!, color: gold),
+                            const SizedBox(height: 12),
+                          ],
+                          TextButton.icon(
+                            key: const ValueKey('auth-server'),
+                            onPressed: _busy
+                                ? null
+                                : () async {
+                                    await Navigator.of(context).push(
+                                      MaterialPageRoute<void>(
+                                        builder: (_) =>
+                                            AccountServerPage(gateway: api),
+                                      ),
+                                    );
+                                    if (mounted) setState(() => _error = null);
+                                  },
+                            icon: const Icon(Icons.dns_outlined),
+                            label: const Text('Máy chủ tài khoản'),
+                          ),
+                          const SizedBox(height: 8),
+                        ],
                         if (!widget.gateway.configured) ...[
                           note(
                             'Giao diện đang ở chế độ trải nghiệm. Kết nối dữ liệu tài khoản sẽ được bổ sung sau.',
@@ -250,6 +276,8 @@ class _AuthScreenState extends State<AuthScreen> {
                           ),
                           validator: (v) => (v?.length ?? 0) < 8
                               ? 'Mật khẩu cần ít nhất 8 ký tự.'
+                              : (v?.length ?? 0) > 128
+                              ? 'Mật khẩu tối đa 128 ký tự.'
                               : null,
                         ),
                         if (_register) ...[

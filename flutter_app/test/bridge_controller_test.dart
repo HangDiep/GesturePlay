@@ -25,7 +25,8 @@ Map<String, dynamic> packet(
 };
 
 class FakeHand extends HandBridge {
-  FakeHand(int Function() clock) : super(autoLaunch: false, clock: clock);
+  FakeHand(int Function() clock)
+    : super(usePhoneCamera: false, autoLaunch: false, clock: clock);
   int starts = 0, stops = 0;
   @override
   Future<void> start() async {
@@ -44,7 +45,11 @@ void main() {
   test(
     'latched jump survives packet gaps but each event is consumed only once',
     () {
-      final hand = HandBridge(autoLaunch: false, clock: () => 0);
+      final hand = HandBridge(
+        usePhoneCamera: false,
+        autoLaunch: false,
+        clock: () => 0,
+      );
       addTearDown(hand.dispose);
       hand.acceptPacket(packet(1));
       hand.discardJumps();
@@ -61,7 +66,11 @@ void main() {
   );
   test('monotonic receive age disables stale results without a new packet', () {
     var now = 0;
-    final hand = HandBridge(autoLaunch: false, clock: () => now);
+    final hand = HandBridge(
+      usePhoneCamera: false,
+      autoLaunch: false,
+      clock: () => now,
+    );
     addTearDown(hand.dispose);
     hand.acceptPacket(packet(1));
     expect(hand.valid, true);
@@ -73,7 +82,11 @@ void main() {
   test(
     'old buffered jump is discarded even when the newest hand packet is fresh',
     () {
-      final hand = HandBridge(autoLaunch: false, clock: () => 0);
+      final hand = HandBridge(
+        usePhoneCamera: false,
+        autoLaunch: false,
+        clock: () => 0,
+      );
       addTearDown(hand.dispose);
       hand.acceptPacket(packet(1));
       hand.discardJumps();

@@ -19,7 +19,8 @@ import 'package:gestureplay/survival/app.dart';
 import 'package:gestureplay/survival/painter.dart';
 
 class PreviewBridge extends HandBridge {
-  PreviewBridge() : super(autoLaunch: false, clock: () => 0);
+  PreviewBridge()
+    : super(usePhoneCamera: false, autoLaunch: false, clock: () => 0);
   int starts = 0, retries = 0, stops = 0;
   final commands = <String>[];
   @override

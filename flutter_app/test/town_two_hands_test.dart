@@ -12,7 +12,11 @@ class DualRig {
     ..start()
     ..wave = 5;
   final input = TownHandInput()..twoHands = true;
-  late final bridge = HandBridge(autoLaunch: false, clock: () => clock);
+  late final bridge = HandBridge(
+    usePhoneCamera: false,
+    autoLaunch: false,
+    clock: () => clock,
+  );
   int clock = 0, seq = 0;
   void dispose() => bridge.dispose();
   void sample({
@@ -92,7 +96,11 @@ void main() {
       'physical right fist starts once without the left hand, swapped=$swap',
       () {
         var clock = 0, seq = 0;
-        final bridge = HandBridge(autoLaunch: false, clock: () => clock);
+        final bridge = HandBridge(
+          usePhoneCamera: false,
+          autoLaunch: false,
+          clock: () => clock,
+        );
         addTearDown(bridge.dispose);
         final input = TownHandInput()
           ..twoHands = true
@@ -300,16 +308,20 @@ void main() {
     r.m.resume();
     r.sample();
     r.hold(6, lp: true);
+    r.input.pauseOnLostHand = false;
     r.sample(missing: true);
-    expect(r.m.phase, FieldPhase.paused);
-    r.m.resume();
+    expect(r.m.active, true);
+    expect(r.m.movement, Offset.zero);
     r.sample();
     expect(r.m.healing, false);
     expect(r.m.stance, PlayerStance.standing);
     r.clock += 300;
     r.input.apply(r.m, r.bridge, .1);
-    expect(r.m.phase, FieldPhase.paused);
     expect(r.m.firing, false);
+    expect(r.m.movement, Offset.zero);
+    r.input.pauseOnLostHand = true;
+    r.sample(missing: true);
+    expect(r.m.phase, FieldPhase.paused);
   });
   test(
     'menu needs a clean open-pinch-open sequence and never auto resumes on reacquisition',

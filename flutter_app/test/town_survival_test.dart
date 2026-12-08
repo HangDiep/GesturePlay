@@ -12,7 +12,11 @@ void main() {
     'pinch jump packets never roll; an open palm flick rolls once until neutral',
     () {
       final m = town();
-      final hand = HandBridge(autoLaunch: false, clock: () => 0);
+      final hand = HandBridge(
+        usePhoneCamera: false,
+        autoLaunch: false,
+        clock: () => 0,
+      );
       addTearDown(hand.dispose);
       final input = TownHandInput();
       var seq = 0;
@@ -239,7 +243,11 @@ void main() {
     'short fist reloads on release; long fist only selects a skill; stale tracking pauses',
     () {
       var time = 0, seq = 0;
-      final bridge = HandBridge(autoLaunch: false, clock: () => time);
+      final bridge = HandBridge(
+        usePhoneCamera: false,
+        autoLaunch: false,
+        clock: () => time,
+      );
       addTearDown(bridge.dispose);
       final input = TownHandInput();
       final m = town()..ammo = 10;
